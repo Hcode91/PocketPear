@@ -17,5 +17,5 @@ are expected.
 - Imports firmware straight from a decrypted `.dmg`, a `.zip` or split parts, and games from
   decrypted `.ipa` files.
 - Per game: real-time or slow-motion speed, turning the picture, home-screen shortcuts, clearing
-  saves. Other apps (such as BacklogQuest) can start a game by name.
+  saves.
 - A clean game screen: the log is written in the background, in full with **Detailed log** on.

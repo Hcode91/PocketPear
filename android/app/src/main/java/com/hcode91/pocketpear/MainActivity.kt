@@ -115,7 +115,7 @@ class MainActivity : Activity() {
         launchRequested(intent)
     }
 
-    /** Another app (BacklogQuest) asking for one game by name or bundle ID: start it. */
+    /** Another app (a launcher) asking for one game by name or bundle ID: start it. */
     private fun launchRequested(i: Intent?) {
         if (i?.action != POCKET_LAUNCH) return
         val want = i.getStringExtra("game_id")?.trim().orEmpty()
@@ -126,7 +126,7 @@ class MainActivity : Activity() {
         }
         val found = py.callAttr("find_app", filesDir.absolutePath, want).toString()
         if (found.isEmpty()) {
-            toast("No game called \"$want\" in PocketPear. Import it, or check the name in BacklogQuest matches the one in this list.")
+            toast("No game called \"$want\" in PocketPear. Import it, or check the name matches the one in this list.")
             return
         }
         val a = org.json.JSONObject(found)
@@ -393,7 +393,7 @@ class MainActivity : Activity() {
         const val REQ_FIRMWARE = 1
         const val REQ_IPA = 2
 
-        /** What BacklogQuest (and other launchers) send, with the game's name or bundle ID in "game_id". */
+        /** What launchers send, with the game's name or bundle ID in "game_id". */
         const val POCKET_LAUNCH = "com.hcode91.pocket.LAUNCH_GAME"
 
         fun pocketpear(a: Activity): PyObject {
