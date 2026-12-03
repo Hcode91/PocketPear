@@ -283,18 +283,21 @@ def clear_data(path):
 
 # ---------------------------------------------------------------------------- running
 class _Log:
-    """stdout during a run: everything to run.log, interesting lines to the screen."""
+    """stdout during a run. Important lines (and whole tracebacks) go to run.log and to the app,
+    which keeps them for a stop message; with a detailed log, every line goes to run.log too."""
     SHOW = ('[log]', '[emu]', '[gles] host', '[gles] renderbuffer', '[displaylink] tick 1 ', 'Traceback',
             'Error', 'error', '[backboard] touch', 'exited', 'blocked for ever')
 
-    def __init__(self, path, listener):
+    def __init__(self, path, listener, detailed=False):
         self.f = open(path, 'w', buffering=1 << 16)
+        self.detailed = detailed
         self.listener = listener
         self.part = ''
         self.in_traceback = False
 
     def write(self, s):
-        self.f.write(s)
+        if self.detailed:
+            self.f.write(s)
         self.part += s
         while '\n' in self.part:
             line, self.part = self.part.split('\n', 1)
@@ -305,6 +308,8 @@ class _Log:
             elif self.in_traceback and not line.startswith(' '):
                 self.in_traceback = False       # the exception line ends it, and is shown
             if show:
+                if not self.detailed:
+                    self.f.write(line + '\n')
                 try:
                     self.listener.onLog(line[:300])
                 except Exception:
@@ -315,7 +320,7 @@ class _Log:
         self.f.flush()
 
 
-def run(files_dir, app_path, listener, realtime=False, turn='auto'):
+def run(files_dir, app_path, listener, realtime=False, turn='auto', detailed_log=False):
     """Run a game until it exits or stop() is called. Blocks; call it on its own thread.
     realtime: the game's clock follows the real one, so a game too heavy for the phone plays
     at its proper speed with fewer frames, rather than in slow motion (the paced default)."""
@@ -325,7 +330,8 @@ def run(files_dir, app_path, listener, realtime=False, turn='auto'):
     # turn: how to turn a landscape game drawn into a portrait picture (cw, ccw, none), or auto
     os.environ['PP_TURN'] = '' if turn in (None, 'auto') else str(turn)
     sched.CLOCK.__init__()
-    log = _Log(os.path.join(files_dir, 'run.log'), listener)
+    log = _Log(os.path.join(files_dir, 'run.log'), listener, bool(detailed_log))
+    log.f.write(f'[pocketpear] log: {"detailed" if detailed_log else "important lines only"}\n')
     _log = log
     old = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = log

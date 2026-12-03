@@ -89,6 +89,13 @@ class MainActivity : Activity() {
             text = "Copy last game's log"
             setOnClickListener { GameActivity.copyLog(this@MainActivity, py) }
         }, LinearLayout.LayoutParams(-1, -2))
+        val settings = getSharedPreferences("settings", MODE_PRIVATE)
+        buttons.addView(android.widget.CheckBox(this).apply {
+            text = "Detailed log (for bug reports; games run a little slower)"
+            setTextColor(Color.WHITE)
+            isChecked = settings.getBoolean(GameActivity.DETAILED_LOG, false)
+            setOnCheckedChangeListener { _, on -> settings.edit().putBoolean(GameActivity.DETAILED_LOG, on).apply() }
+        }, LinearLayout.LayoutParams(-1, -2))
         root.addView(buttons)
 
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

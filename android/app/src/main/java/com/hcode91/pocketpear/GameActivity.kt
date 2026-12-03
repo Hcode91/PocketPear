@@ -37,7 +37,10 @@ class GameActivity : Activity() {
     private var frameW = 1136
     private var frameH = 640
     private var frames = 0
+    /** The newest log lines, kept (not shown) so a game that stops can say why. */
     private val lines = ArrayDeque<String>()
+    private lateinit var copyButton: Button
+    private var detailedLog = false
     @Volatile private var pending: ByteArray? = null
     private lateinit var root: FrameLayout
     private lateinit var movieView: TextureView
@@ -70,15 +73,20 @@ class GameActivity : Activity() {
         root.addView(movieView, FrameLayout.LayoutParams(0, 0))
         root.addView(image, FrameLayout.LayoutParams(-1, -1))
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMovie() }
-        root.addView(log, FrameLayout.LayoutParams(-1, -2))
+        // A status line only: while the game starts, and if it stops. Everything else goes to the
+        // log file in the background (in full when Detailed log is on in the main screen).
+        root.addView(log, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         log.translationZ = 2f
-        root.addView(Button(this).apply {
+        log.gravity = Gravity.CENTER
+        copyButton = Button(this).apply {
             text = "Copy log"
             textSize = 11f
             alpha = 0.6f
+            visibility = View.GONE
             setOnClickListener { copyLog(this@GameActivity, py) }
             translationZ = 2f
-        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        }
+        root.addView(copyButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         setContentView(root)
         val app = intent.getStringExtra("app")
         // a home screen shortcut can outlive its game
@@ -87,23 +95,29 @@ class GameActivity : Activity() {
             finish()
             return
         }
-        say("Starting ${intent.getStringExtra("name")}... (the first frame takes a few minutes)")
+        detailedLog = getSharedPreferences("settings", MODE_PRIVATE).getBoolean(DETAILED_LOG, false)
+        status("Starting ${intent.getStringExtra("name")}...\n(the first picture can take a few minutes)")
         // from the game list the speed setting comes along; a shortcut reads the current one
         val realtime = if (intent.hasExtra("realtime")) intent.getBooleanExtra("realtime", false)
                        else getSharedPreferences("games", MODE_PRIVATE).getBoolean("realtime:$app", false)
         val turn = getSharedPreferences("games", MODE_PRIVATE).getString("turn:$app", "auto") ?: "auto"
-        Thread({ py.callAttr("run", filesDir.absolutePath, app, Listener(), realtime, turn) }, "pocketpear-emu").apply {
+        Thread({ py.callAttr("run", filesDir.absolutePath, app, Listener(), realtime, turn, detailedLog) }, "pocketpear-emu").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
         log.setOnClickListener { log.visibility = View.INVISIBLE }
     }
 
+    /** Shows one message in the middle of the screen. */
+    private fun status(text: String) {
+        log.text = text
+        log.visibility = View.VISIBLE
+    }
+
+    /** A line from the game's log: remembered for a stop message, never drawn over the game. */
     private fun say(line: String) {
         lines.addLast(line)
         while (lines.size > 8) lines.removeFirst()
-        log.text = lines.joinToString("\n")
-        log.visibility = View.VISIBLE
     }
 
     inner class Listener {
@@ -130,7 +144,7 @@ class GameActivity : Activity() {
         fun onLog(line: String) { ui.post { say(line) } }
 
         @Suppress("unused")
-        fun onExit() { ui.post { say("(game stopped - press back)") } }
+        fun onExit() { ui.post { stopped() } }
     }
 
     private fun show() {
@@ -145,7 +159,7 @@ class GameActivity : Activity() {
         image.setImageBitmap(b)
         image.invalidate()
         frames++
-        if (frames == 1) say("First frame. Tap the screen to play; tap this text to hide it.")
+        if (frames == 1) log.visibility = View.INVISIBLE
     }
 
     /** Plays a game's movie with the platform's player, in a view under the game's frame. */
@@ -187,7 +201,7 @@ class GameActivity : Activity() {
                         }
                     }
                     mp.setOnErrorListener { _, what, extra ->
-                        say("Movie could not play ($what/$extra): ${path.substringAfterLast('/')}")
+                        note("[movie] could not play ($what/$extra): ${path.substringAfterLast('/')}")
                         if (player === mp) {
                             movieView.visibility = View.INVISIBLE
                             touches.execute { py.callAttr("movie_done", id, true) }
@@ -203,7 +217,7 @@ class GameActivity : Activity() {
                     placeMovie()
                     attachSurface(mp)
                 } catch (e: Exception) {
-                    say("Movie could not play: ${e.message}")
+                    note("[movie] could not play: ${e.message}")
                     releasePlayer()
                     touches.execute { py.callAttr("movie_done", id, true) }
                 }
@@ -301,6 +315,14 @@ class GameActivity : Activity() {
         }
     }
 
+    /** The game has stopped: say so over its last picture, with the reason if there was one. */
+    private fun stopped() {
+        val reason = lines.lastOrNull { it.contains("Error") || it.contains("error") || it.startsWith("[pocketpear]") }
+        status("The game has stopped." + (reason?.let { "\n${it.take(200)}" } ?: "") +
+               "\n\nPress back to return. Copy log saves what happened, for a bug report.")
+        copyButton.visibility = View.VISIBLE
+    }
+
     private var firstPicture = false
     private var lastPlace = ""
 
@@ -374,6 +396,9 @@ class GameActivity : Activity() {
     }
 
     companion object {
+        /** Settings key: write everything the game does to the log (slower), not just the important lines. */
+        const val DETAILED_LOG = "detailed_log"
+
         /** Puts the run log (see log_text) on the clipboard. Used here and on the main screen. */
         fun copyLog(a: Activity, py: PyObject) {
             Thread {
