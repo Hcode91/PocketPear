@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a release with this version (for example 0.1.0-alpha). Leave empty for a test build.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  # Set only for a release; a version with a hyphen (0.1.0-alpha) is published as a pre-release.
+  APP_VERSION: ${{ inputs.release }}
 
 jobs:
   apk:
@@ -44,9 +56,44 @@ jobs:
 
       - name: Build APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          KEYSTORE_B64: ${{ secrets.POCKETPEAR_KEYSTORE_B64 }}
+          POCKETPEAR_KEYSTORE_PASSWORD: ${{ secrets.POCKETPEAR_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p ../out
+          if [ -n "$APP_VERSION" ]; then
+            # A release must be signed with the private release key, never the test key.
+            if [ -z "$KEYSTORE_B64" ] || [ -z "$POCKETPEAR_KEYSTORE_PASSWORD" ]; then
+              echo "::error::A release needs the POCKETPEAR_KEYSTORE_B64 and POCKETPEAR_KEYSTORE_PASSWORD secrets"
+              exit 1
+            fi
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            export POCKETPEAR_KEYSTORE="$RUNNER_TEMP/release.p12"
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "../out/PocketPear-${APP_VERSION#v}.apk"
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../out/app-debug.apk
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: PocketPear-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: out/*.apk
+
+      # A release: the APK on the releases page, with that version's section of CHANGELOG.md.
+      - name: Publish release
+        if: env.APP_VERSION != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${APP_VERSION#v}"
+          awk -v v="$version" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found { print }' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; fi
+          {
+            echo
+            echo "No Apple software or games are included. You need your own iPhone 5 iOS 6 firmware and your own decrypted games: see the README."
+          } >> notes.md
+          pre=""; case "$version" in *-*) pre="--prerelease";; esac
+          gh release create "v$version" out/PocketPear-*.apk --target "$GITHUB_SHA" \
+            --title "PocketPear $version" --notes-file notes.md $pre

@@ -12,25 +12,34 @@ android {
         applicationId = "com.hcode91.pocketpear"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1-prototype"
+        // CI sets APP_VERSION for a release (0.1.0-alpha); other builds are 0.1.<run>-dev.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = (System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() } ?: "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}-dev").removePrefix("v")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
-        // A fixed key checked into the (private) repo, so each CI build installs over the last.
+        // Test builds: a fixed key kept in the repo, so each CI build installs over the last.
         create("shared") {
             storeFile = file("pocketpear-debug.keystore")
             storePassword = "pocketpear"
             keyAlias = "pocketpear"
             keyPassword = "pocketpear"
         }
+        // Releases: the private release key, given to CI as a secret (never in the repo).
+        val releaseStore = System.getenv("POCKETPEAR_KEYSTORE")
+        if (releaseStore != null) create("release") {
+            storeFile = file(releaseStore)
+            storePassword = System.getenv("POCKETPEAR_KEYSTORE_PASSWORD")
+            keyAlias = "pocketpear"
+            keyPassword = System.getenv("POCKETPEAR_KEYSTORE_PASSWORD")
+        }
     }
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("shared") }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
         }
     }
     compileOptions {

@@ -1,18 +1,78 @@
-# PocketPear
+# PocketPear (alpha)
 
-Private, experimental: run iPhone games on Android by running the game's own ARM code together
-with Apple's own system frameworks, taken from a firmware image the user supplies. Only the
-kernel is imitated (BSD system calls, Mach traps and messages, the commpage), plus the system
-services an app talks to, and OpenGL ES is translated to the host GPU.
+Play old iPhone games (iOS 6 era) on an Android phone. PocketPear runs a game's own ARM code
+together with Apple's own system frameworks, taken from a firmware image **you** supply. Only the
+kernel is imitated (BSD system calls, Mach traps and messages), plus the system services an app
+talks to, and OpenGL ES goes to the phone's own GPU.
 
-No Apple code, firmware or apps belong in this repository. See `.gitignore`.
+**This is an alpha.** Few games work, most run slowly, and crashes are expected. It is a
+research project, not a finished emulator.
 
-- `prototype/` - Python + Unicorn prototype used to find out what the frameworks need.
+PocketPear is an independent project. It is not affiliated with, endorsed by or connected to
+Apple Inc. Apple, iPhone and iOS are trademarks of Apple Inc.
+
+## What you need
+
+- An Android phone with a 64-bit ARM processor (arm64), Android 8 or later. A recent, fast phone
+  helps a lot.
+- **Your own firmware:** the root file system of an iPhone 5 on iOS 6, as a decrypted `.dmg`, a
+  `.zip` of it or of its folder, or split parts (`.001`, `.002`...). PocketPear does not include,
+  download or decrypt any Apple software.
+- **Your own games:** decrypted `.ipa` files of games you own.
+
+## Getting started
+
+1. Download `PocketPear-<version>.apk` from the [Releases](../../releases) page and install it.
+2. Tap **Import firmware** and pick your firmware file(s). This takes a while and needs about
+   1 GB free while it unpacks.
+3. Tap **Import game (.ipa)** and pick a game.
+4. Tap the game to play. The first picture can take a few minutes to appear.
+
+Long-press a game for more: its speed (real-time clock or smooth slow motion), turning its
+picture, adding it to the home screen, clearing its saves, or removing it. Back ends a game.
+
+Saves go in `Internal storage/PocketPear` once you allow file access.
+
+## Games
+
+Known to reach play on a Galaxy S23: **Wipeout**, **BioShock**, **WWE SmackDown vs. Raw 2010**,
+**Resident Evil: Degeneration** and **N.O.V.A.** Others may start, stop on a missing feature, or
+not start at all. Sound is partly missing.
+
+## Reporting a problem
+
+Tick **Detailed log** on the main screen, play until the problem happens, then tap **Copy last
+game's log** and paste it into a new issue on the [Issues](../../issues) page with the game's name
+and your phone. Never attach firmware or game files.
+
+## Licence
+
+PocketPear is free software under the GNU General Public License, version 2 or (at your option)
+any later version: see [LICENSE](LICENSE). It includes Unicorn (GPL-2.0), dynarmic (0BSD),
+Chaquopy (MIT), Python (PSF licence), NumPy (BSD-3-Clause) and Pillow (HPND); see
+[NOTICES.md](NOTICES.md).
+
+No Apple code, firmware or apps belong in this repository (see `.gitignore`).
+
+## Development
+
+- `prototype/` - the emulator itself (Python, with the CPU in `core/` on dynarmic's JIT, or
+  Unicorn).
 - `tools/` - helpers that read the user's shared cache: a disassembler by symbol name, and the
   generator for `prototype/bsdnums.json` (BSD system call numbers, taken from libsystem_kernel's
   own stubs).
+- `android/` - the Android app.
 
-## Running the prototype
+### Releases
+
+Add a `## <version>` section to [CHANGELOG.md](CHANGELOG.md), then open Actions → *Android APK* →
+*Run workflow* and enter the version (for example `0.1.0-alpha`; a version with a hyphen is
+published as a pre-release). CI builds the APK, signs it with the release key (the
+`POCKETPEAR_KEYSTORE_B64` and `POCKETPEAR_KEYSTORE_PASSWORD` secrets; it refuses to publish
+without them) and creates the release with that changelog section as its notes. Ordinary pushes
+build a test APK signed with the test key in the repo, which does not install over a release.
+
+### Running the prototype on a computer
 
     python3 prototype/emu.py <decrypted rootfs> <App.app>
 
@@ -29,7 +89,7 @@ the first hit), `WATCH=addr` (writes to 8 bytes, by guest code or by the kernel)
 for worker threads). Frames are saved as PNGs to `PP_FRAMES` (default `/tmp/pocketpear-frames`)
 every `PP_FRAME_EVERY` presents.
 
-## Where it has got to
+### History
 
 Wipeout (iOS 6.1.4 rootfs, iPhone5,2) now launches like on a device: dyld, libSystem,
 libdispatch, Foundation and the app's initialisers run, `UIApplicationMain` checks in its ports,
@@ -65,7 +125,7 @@ Thumb IT-block state; `PP_SLICE=n` forces instruction-count slices anyway, and `
 (seconds) reports a thread that never makes a call that waits.
 
 
-## Android app (`android/`)
+### Android app (`android/`)
 
 A Kotlin app (package `com.hcode91.pocketpear`) that runs the prototype on the phone through
 Chaquopy (Python 3.13), with Unicorn cross-built for arm64 and the phone's own OpenGL ES.

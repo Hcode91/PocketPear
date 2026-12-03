@@ -1,0 +1,53 @@
+name: Problem with a game or the app
+description: A game won't start, stops, draws wrongly or runs badly, or PocketPear itself misbehaves.
+labels: [problem]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! PocketPear is an alpha, so the log is what makes a report useful:
+        tick **Detailed log** on the main screen, play until the problem happens, then tap
+        **Copy last game's log** and paste it below.
+
+        Never attach or link firmware or game files (.ipa, .dmg, .ipsw).
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its name and version, as shown on its App Store page if you know it.
+      placeholder: Wipeout 1.0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PocketPear version
+      placeholder: 0.1.0-alpha
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Samsung Galaxy S23, Android 15
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      description: The iOS version and device of the firmware you imported.
+      placeholder: iPhone 5 (iPhone5,2), iOS 6.1.4
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Paste the copied log here (it can be long; that's fine).
+      render: text

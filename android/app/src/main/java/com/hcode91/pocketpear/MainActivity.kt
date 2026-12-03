@@ -63,7 +63,7 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(181, 211, 61))
         })
         root.addView(TextView(this).apply {
-            text = "Prototype: runs iOS 6 games on the real iOS libraries. Very slow for now - a few game seconds a minute."
+            text = "Alpha: plays iOS 6 iPhone games with your own firmware. Few games work yet, most run slowly, and crashes are expected."
             setTextColor(Color.LTGRAY)
             setPadding(0, dp(4), 0, dp(12))
         })
@@ -95,6 +95,10 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             isChecked = settings.getBoolean(GameActivity.DETAILED_LOG, false)
             setOnCheckedChangeListener { _, on -> settings.edit().putBoolean(GameActivity.DETAILED_LOG, on).apply() }
+        }, LinearLayout.LayoutParams(-1, -2))
+        buttons.addView(Button(this).apply {
+            text = "About, licences and reporting a problem"
+            setOnClickListener { about() }
         }, LinearLayout.LayoutParams(-1, -2))
         root.addView(buttons)
 
@@ -366,9 +370,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun about() {
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
+        AlertDialog.Builder(this).setTitle("PocketPear $version")
+            .setMessage("An alpha: plays iOS 6 iPhone games on Android with Apple's own frameworks, taken from firmware you supply. " +
+                "No Apple software is included.\n\n" +
+                "PocketPear is not affiliated with, endorsed by or connected to Apple Inc. Apple, iPhone and iOS are trademarks of Apple Inc.\n\n" +
+                "Free software under the GNU GPL, version 2 or later. It includes Unicorn (GPL-2.0), dynarmic (0BSD), Chaquopy (MIT), " +
+                "Python (PSF licence), NumPy (BSD-3-Clause) and Pillow (HPND).\n\n" +
+                "To report a problem: tick Detailed log, play until it happens, tap Copy last game's log, and paste it into a new issue on GitHub.\n\n$REPO")
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Report a problem") { _, _ ->
+                try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("$REPO/issues/new?template=problem.yml&version=$version"))) }
+                catch (_: Exception) { toast("No browser to open $REPO") }
+            }.show()
+    }
+
     private fun toast(s: String) = AlertDialog.Builder(this).setMessage(s).setPositiveButton("OK", null).show()
 
     companion object {
+        const val REPO = "https://github.com/Hcode91/PocketPear"
         const val REQ_FIRMWARE = 1
         const val REQ_IPA = 2
 
