@@ -45,7 +45,8 @@ Games made only for the iPad run as on an iPad 2 (a 1024x768 screen).
 ## Games
 
 Known to reach play on a Galaxy S23: **Wipeout**, **BioShock**, **WWE SmackDown vs. Raw 2010**,
-**Resident Evil: Degeneration** and **N.O.V.A.** Others may start, stop on a missing feature, or
+**Resident Evil: Degeneration**, **N.O.V.A.** and **Putt-Putt Golf HD** (an iPad-only game, run as
+on an iPad 2). Others may start, stop on a missing feature, or
 not start at all. Sound is partly missing.
 
 ## Reporting a problem
