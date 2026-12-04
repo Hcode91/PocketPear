@@ -3,6 +3,12 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
+## Unreleased
+
+- A keychain for games: login tokens and passwords a game stores are kept per game in its save
+  folder (`Library/Keychains`). Games that stopped when the keychain was missing, such as those
+  using OpenFeint (Putt-Putt Golf HD), get past start-up.
+
 ## 0.1.0-alpha
 
 The first public release of PocketPear. An alpha: few games work, most run slowly, and crashes

@@ -312,6 +312,10 @@ class Emulator:
         from audio import AudioQueues
         self.audio = AudioQueues(self)
         self.audio.install(self.stubs)
+        from keychain import Keychain
+        self.keychain = Keychain(self)
+        if not os.environ.get('PP_NO_KEYCHAIN'):
+            self.keychain.install(self.stubs)
         print(f'[emu] {len(self.syms.addrs)} symbols')
 
         # commpage
