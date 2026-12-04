@@ -1,6 +1,6 @@
 # PocketPear (alpha)
 
-Play old iPhone games (iOS 6 era) on an Android phone. PocketPear runs a game's own ARM code
+Play old iPhone and iPad games (iOS 6 era) on an Android phone. PocketPear runs a game's own ARM code
 together with Apple's own system frameworks, taken from a firmware image **you** supply. Only the
 kernel is imitated (BSD system calls, Mach traps and messages), plus the system services an app
 talks to, and OpenGL ES goes to the phone's own GPU.
@@ -9,7 +9,7 @@ talks to, and OpenGL ES goes to the phone's own GPU.
 research project, not a finished emulator.
 
 PocketPear is an independent project. It is not affiliated with, endorsed by or connected to
-Apple Inc. Apple, iPhone and iOS are trademarks of Apple Inc.
+Apple Inc. Apple, iPhone, iPad and iOS are trademarks of Apple Inc.
 
 ## What you need
 
@@ -22,16 +22,25 @@ Apple Inc. Apple, iPhone and iOS are trademarks of Apple Inc.
 
 ## Getting started
 
+PocketPear looks like a phone's home screen: your games as icons over a wallpaper, with
+PocketPear's own tools in the dock at the bottom. It is all drawn by PocketPear itself, with no
+images, icons or fonts from Apple.
+
 1. Download `PocketPear-<version>.apk` from the [Releases](../../releases) page and install it.
-2. Tap **Import firmware** and pick your firmware file(s). This takes a while and needs about
-   1 GB free while it unpacks.
-3. Tap **Import game (.ipa)** and pick a game.
+2. Tap **Firmware** in the dock and pick your firmware file(s). This takes a while and needs
+   about 1 GB free while it unpacks.
+3. Tap **Add Game** in the dock and pick a game. Each game shows its own icon; swipe sideways if
+   you have more games than fit on one page.
 4. Tap the game to play. The first picture can take a few minutes to appear.
 
 Long-press a game for more: its speed (real-time clock or smooth slow motion), turning its
 picture, adding it to the home screen, clearing its saves, or removing it. Back ends a game.
 
-Saves go in `Internal storage/PocketPear` once you allow file access.
+**Saves** in the dock: saves go in `Internal storage/PocketPear` once you allow file access.
+**Help** in the dock: copy the last game's log, the Detailed Log setting, reporting a problem,
+and About.
+
+Games made only for the iPad run as on an iPad 2 (a 1024x768 screen).
 
 ## Games
 
@@ -41,9 +50,10 @@ not start at all. Sound is partly missing.
 
 ## Reporting a problem
 
-Tick **Detailed log** on the main screen, play until the problem happens, then tap **Copy last
-game's log** and paste it into a new issue on the [Issues](../../issues) page with the game's name
-and your phone. Never attach firmware or game files.
+In **Help** in the dock, turn on **Detailed Log**, play until the problem happens, then tap **Copy
+Last Game's Log**, tap **Report a Problem**, and paste the log into the form with the game's name
+and your phone. Reports take logs and screenshots only: game, firmware and archive files are
+removed from reports automatically, so never attach them.
 
 ## Licence
 

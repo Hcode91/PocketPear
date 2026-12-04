@@ -6,10 +6,11 @@ body:
     attributes:
       value: |
         Thanks for reporting! PocketPear is an alpha, so the log is what makes a report useful:
-        tick **Detailed log** on the main screen, play until the problem happens, then tap
-        **Copy last game's log** and paste it below.
+        in **Help** in the dock, turn on **Detailed Log**, play until the problem happens, then tap
+        **Copy Last Game's Log** and paste it below.
 
-        Never attach or link firmware or game files (.ipa, .dmg, .ipsw).
+        **Reports take logs and screenshots only.** Game, firmware and archive files (.ipa, .dmg,
+        .ipsw, .zip and the like), and links to them, are removed from reports automatically.
   - type: input
     id: game
     attributes:
@@ -49,5 +50,11 @@ body:
     id: log
     attributes:
       label: Log
-      description: Paste the copied log here (it can be long; that's fine).
-      render: text
+      description: Paste the copied log here. If it's too long to paste, save it as a .txt file and attach that instead.
+  - type: checkboxes
+    id: no-game-files
+    attributes:
+      label: Files
+      options:
+        - label: I haven't attached or linked any game, firmware or other copyrighted files.
+          required: true

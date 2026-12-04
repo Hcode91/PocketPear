@@ -1,0 +1,24 @@
+name: Report check
+
+# Problem reports take logs and screenshots only: any other uploaded file, or a link to a game,
+# firmware or archive file, is taken out of the post (see .github/scripts/check_attachments.py).
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    if: github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: python3 .github/scripts/check_attachments.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
