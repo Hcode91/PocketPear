@@ -88,6 +88,17 @@ class Emulator:
         launch = [str(i.get('UILaunchImageSize', '')) for i in info.get('UILaunchImages') or []]
         self.tall = os.path.exists(os.path.join(self.app_dir, 'Default-568h@2x.png')) or any('568' in l for l in launch)
         self.screen_points = (320, 568 if self.tall else 480)
+        self.screen_scale = 2
+        # An app made only for the iPad (UIDeviceFamily 2 without 1) is laid out for a 1024x768
+        # screen and picks its iPad nibs and artwork by the device it finds; on an iPhone's
+        # screen it shows a corner of its picture. Such an app runs as on an iPad 2.
+        family = info.get('UIDeviceFamily') or [1]
+        family = {int(f) for f in (family if isinstance(family, list) else [family]) if str(f).strip().isdigit()}
+        self.ipad = 2 in family and 1 not in family
+        if self.ipad:
+            self.tall = False
+            self.screen_points = (768, 1024)
+            self.screen_scale = 1
         self.container = os.path.join(os.environ.get('PP_DATA', os.path.expanduser('~/.pocketpear')), name)
         for d in ('Documents', 'Library/Preferences', 'Library/Caches', 'tmp'):
             os.makedirs(os.path.join(self.container, d), exist_ok=True)
@@ -393,10 +404,12 @@ class Emulator:
         pixels, scale = 0x3A31D450, 0x3A31EE6C
         try:
             if self.syms.name(0x34c97c88).startswith('_GSMainScreenPixelSize'):
-                pw, ph = self.screen_points[0] * 2, self.screen_points[1] * 2
+                s = self.screen_scale
+                pw, ph = self.screen_points[0] * s, self.screen_points[1] * s
                 self.write(pixels, struct.pack('<ii', pw, ph))
-                self.write(scale, struct.pack('<fi', 2.0, 0))
-                print(f'[emu] main screen {pw}x{ph} at 2x' + ('' if self.tall else ' (letterboxed, as an older app)'))
+                self.write(scale, struct.pack('<fi', float(s), 0))
+                print(f'[emu] main screen {pw}x{ph} at {s}x' + (' (an iPad app, run as on an iPad 2)' if self.ipad
+                      else '' if self.tall else ' (letterboxed, as an older app)'))
         except Exception as e:
             print('[emu] could not preset the screen size:', e)
         # UIScreen takes its metrics from CADisplay, which has no display list without a
@@ -412,7 +425,7 @@ class Emulator:
             obj = uc.reg_read(UC_ARM_REG_R1 if address in rect_methods else UC_ARM_REG_R0)
             if obj:
                 self.write(obj + 8, struct.pack('<fffff', 0.0, 0.0, float(self.screen_points[0]),
-                                                float(self.screen_points[1]), 2.0))
+                                                float(self.screen_points[1]), float(self.screen_scale)))
         # CAEAGLLayer's renderbuffer is its bounds times its contentsScale, which stays 1 unless
         # the app raises it (an app made before Retina never does).
         def on_scale(uc, address, size, data):

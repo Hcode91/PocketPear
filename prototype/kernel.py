@@ -637,7 +637,7 @@ class Kernel:
             from capabilities import plist_bytes
             d = self.shm_dir = tempfile.mkdtemp(prefix='pocketpear-shm-')
             with open(os.path.join(d, 'GSCapabilities'), 'wb') as f:
-                f.write(plist_bytes(getattr(self.emu, 'tall', True)))
+                f.write(plist_bytes(getattr(self.emu, 'tall', True), getattr(self.emu, 'ipad', False)))
         host = os.path.join(d, name.replace('/', '_'))
         hflags = {0: os.O_RDONLY, 1: os.O_WRONLY, 2: os.O_RDWR}[flags & O_ACCMODE]
         if flags & O_CREAT: hflags |= os.O_CREAT
@@ -1046,7 +1046,7 @@ class Kernel:
             (1, 1): s('Darwin'), (1, 2): s('13.0.0'), (1, 4): s('Darwin Kernel Version 13.0.0'),
             (1, 10): s('localhost'), (1, 8): i32(262144), (1, 24): i32(1),      # argmax, securelevel?
             (1, 18): i32(1), (1, 59): i32(0),
-            (6, 1): s('iPhone5,2'), (6, 2): s('N42AP'), (6, 3): i32(2), (6, 7): i32(4096), (6, 25): i32(2),
+            (6, 1): s('iPad2,1' if getattr(self.emu, 'ipad', False) else 'iPhone5,2'), (6, 2): s('K93AP' if getattr(self.emu, 'ipad', False) else 'N42AP'), (6, 3): i32(2), (6, 7): i32(4096), (6, 25): i32(2),
             (6, 24): struct.pack('<Q', 1 << 30), (6, 5): i32(1 << 30), (6, 15): i32(1300000000),
             (6, 26): i32(1300000000), (6, 16): i32(64), (6, 17): i32(64),
             (1, 21): i32(1), (1, 38): i32(1),

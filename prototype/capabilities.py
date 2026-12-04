@@ -35,12 +35,33 @@ IPHONE5 = {
 }
 
 
-def plist_bytes(tall=True):
+# An iPad 2 (Wi-Fi), for apps made only for the iPad: a 768x1024 screen at 1x, no phone.
+IPAD2 = dict(IPHONE5, **{
+    'DeviceClassNumber': 3,
+    'device-name': 'iPad',
+    'device-name-localized': 'iPad',
+    'marketing-name': 'iPad 2',
+    'main-screen-width': 768,
+    'main-screen-height': 1024,
+    'main-screen-scale': 1.0,
+    'screen-dimensions': {'main-screen-width': 768, 'main-screen-height': 1024,
+                          'main-screen-scale': 1.0, 'main-screen-orientation': 0.0},
+    'armv7s': False, 'ambient-light-sensor': False, 'proximity-sensor': False,
+    'camera-flash': False, 'auto-focus-camera': False, 'hdr-image-capture': False,
+    'gps': False, 'telephony': False, 'any-telephony': False, 'contains-cellular-radio': False,
+    'cellular-data': False, 'sms': False, 'lte-device': False, 'ringer-switch': False,
+    'piezo-clicker': False, 'personal-hotspot': False, 'siri-gesture': False, 'assistant': False,
+    'multitasking-gestures': True,
+})
+
+
+def plist_bytes(tall=True, ipad=False):
     """The object's contents: a 32-bit length, then that many bytes of XML property list.
-    tall=False: the 640x960 screen an iPhone 5 shows an app made before it."""
+    tall=False: the 640x960 screen an iPhone 5 shows an app made before it. ipad=True: an
+    iPad 2's table, for an app made only for the iPad."""
     import struct
-    caps = dict(IPHONE5)
-    if not tall:
+    caps = dict(IPAD2 if ipad else IPHONE5)
+    if not tall and not ipad:
         caps['main-screen-height'] = 960
         caps['screen-dimensions'] = dict(caps['screen-dimensions'], **{'main-screen-height': 960})
     xml = plistlib.dumps(caps, fmt=plistlib.FMT_XML)

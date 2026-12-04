@@ -5,6 +5,11 @@ here before releasing it (see *Releases* in the README).
 
 ## Unreleased
 
+- A phone-style home screen: games as icons over a wallpaper, a dock with Firmware, Add Game,
+  Saves and Help, and alerts and menus in the same style. Help holds the log, the Detailed Log
+  setting, Report a Problem and About.
+- Games made only for the iPad run as on an iPad 2 (1024x768) instead of showing a corner of
+  their picture: Putt-Putt Golf HD reaches its main menu.
 - A keychain for games: login tokens and passwords a game stores are kept per game in its save
   folder (`Library/Keychains`). Games that stopped when the keychain was missing, such as those
   using OpenFeint (Putt-Putt Golf HD), get past start-up.

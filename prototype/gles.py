@@ -184,8 +184,9 @@ class GLES:
         self.drawable_layers = set() # CAEAGLLayers given renderbuffer storage (uicompose keys them out)
         self.last_present = 0.0      # wall time of the last presented GL frame
         w, h = getattr(emu, 'screen_points', (320, 568))
-        self.scale = 2.0
-        self.screen = (h * 2, w * 2) if landscape else (w * 2, h * 2)
+        s = getattr(emu, 'screen_scale', 2)
+        self.scale = float(s)
+        self.screen = (h * s, w * s) if landscape else (w * s, h * s)
 
     # ------------------------------------------------------------------------ plumbing
     def arg(self, n):

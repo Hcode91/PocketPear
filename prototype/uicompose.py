@@ -58,7 +58,7 @@ class Compositor:
             return
         self.calls = GuestCalls(self.emu, stubs)
         pw, ph = getattr(self.emu, 'screen_points', (320, 480))
-        self.scale = 2
+        self.scale = getattr(self.emu, 'screen_scale', 2)
         self.w, self.h = pw * self.scale, ph * self.scale
         size = (self.w * self.h * 4 + 0xfff) & ~0xfff
         self.buf = self.emu.find_free(size + 0x1000)
