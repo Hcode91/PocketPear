@@ -151,6 +151,7 @@ KEVENT32 = '<IhHIiI'          # 20 bytes
 KEVENT64 = '<QhHIqQQQ'        # 48 bytes
 
 
+# Adds the kqueue, kevent and kevent64 system calls to the Kernel class.
 def install(Kernel):
     def sys_kqueue(self):
         gfd = 3
@@ -159,6 +160,8 @@ def install(Kernel):
         self.fds[gfd] = KQueue(self)
         self.ret(gfd)
 
+    # kevent/kevent64: applies the caller's changes (adding, removing, enabling events), then
+    # returns the events that have fired, blocking the thread until one does or the timeout passes.
     def do_kevent(self, kq_fd, changes, nchanges, events, nevents, ts_p, wide):
         kq = self.fds.get(kq_fd)
         if not isinstance(kq, KQueue):

@@ -7,6 +7,8 @@ MIG_BAD_ID = -303
 COMPLEX = 0x80000000
 
 
+# A Mach message received by one of the imitated system services: its header, port descriptors and
+# out-of-line memory, read from the raw message.
 class Request:
     def __init__(self, raw):
         self.raw = raw

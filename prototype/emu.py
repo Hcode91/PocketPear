@@ -27,6 +27,8 @@ def align_down(x): return x & ~(PAGE - 1)
 def align_up(x): return (x + PAGE - 1) & ~(PAGE - 1)
 
 
+# Just enough of a 32-bit Mach-O file (the app's executable, dyld) to load it: its segments, entry
+# point and the dynamic linker it names.
 class MachO:
     def __init__(self, data):
         self.data = data
@@ -68,6 +70,11 @@ DEVICES = {'/dev/urandom': _random_file, '/dev/random': _random_file, '/dev/null
            '/dev/zero': lambda: '/dev/zero'}
 
 
+# One run of one app. Holds the CPU (cpu.py), guest memory, the kernel (kernel.py) and everything
+# installed over Apple's frameworks (GL, UIKit drawing, movies, audio, keychain...). setup() loads
+# the app the way the kernel does on a device (its executable, dyld and the shared cache) and run()
+# runs it until it exits. Guest paths are mapped to host ones here: the app's bundle, its data
+# container (Documents, Library, tmp) and the firmware's root file system.
 class Emulator:
     def __init__(self, rootfs, app_dir):
         self.rootfs = os.path.realpath(rootfs)
@@ -120,6 +127,8 @@ class Emulator:
             return False
         return i + 1 >= len(self.mapped) or self.mapped[i + 1][0] >= end
 
+    # Maps guest memory at a page-aligned range, skipping parts already mapped. self.mapped is the
+    # sorted list of mapped ranges.
     def map(self, start, size, prot=UC_PROT_ALL):
         start, size = align_down(start), align_up(size + (start & (PAGE - 1)))
         end = start + size
@@ -142,6 +151,7 @@ class Emulator:
             self.uc.mem_map(a, b - a, prot)
             bisect.insort(self.mapped, (a, b))
 
+    # Unmaps guest memory, splitting any mapped range that is only partly covered.
     def unmap(self, start, size):
         start, end = align_down(start), align_up(start + size)
         if os.environ.get('WATCH') and start <= int(os.environ['WATCH'], 16) < end:
@@ -157,6 +167,8 @@ class Emulator:
             if hi < e: new.append((hi, e))
         self.mapped = sorted(new)
 
+    # The first free guest address range of this size, at or after hint (by default the mmap search
+    # start), on 64 KB steps.
     def find_free(self, size, hint=None):
         size = align_up(size)
         base = align_up(hint) if hint else self.next_mmap
@@ -181,6 +193,7 @@ class Emulator:
         self.uc.mem_write(a, bytes(b))
     def r32(self, a): return struct.unpack('<I', self.read(a, 4))[0]
     def w32(self, a, v): self.write(a, struct.pack('<I', v & 0xffffffff))
+    # Reads a NUL-terminated UTF-8 string from guest memory.
     def cstr(self, a, limit=4096):
         out = bytearray()
         while len(out) < limit:
@@ -200,6 +213,9 @@ class Emulator:
             return self.host_path(guest)
         return self.rootfs + guest
 
+    # The host path of a guest path: the app bundle, the app's data container, a few devices
+    # (/dev/random...) and otherwise the firmware's root file system, with its symbolic links
+    # followed (results cached).
     def host_path(self, guest):
         if guest.startswith('/private/var/mobile/Applications/'):
             guest = guest[len('/private'):]      # /var is a link to /private/var on the device
@@ -219,6 +235,8 @@ class Emulator:
                 cache[guest] = host
         return host
 
+    # Resolves a path inside the firmware's root file system, following its absolute symbolic links
+    # within the root rather than on the host.
     def _resolve_root(self, guest):
         p = guest
         for _ in range(16):   # resolve absolute symlinks inside the root ourselves
@@ -249,6 +267,11 @@ class Emulator:
             if fs:
                 self.write(va + slide, macho.data[fo:fo + fs])
 
+    # Loads the app as the iOS kernel would: maps its executable and dyld, maps the dyld shared
+    # cache (Apple's frameworks), installs the Python stand-ins for the frameworks that need a
+    # missing service (GL, UIKit drawing, movies, audio, keychain...), and lays out the first
+    # thread's stack with argv, the environment and the apple strings, ready for dyld's entry
+    # point.
     def setup(self, argv, env):
         exe_host = os.path.join(self.app_dir, argv[0].split('/')[-1])
         exe = MachO(open(exe_host, 'rb').read())
@@ -446,6 +469,8 @@ class Emulator:
         self.backtrace()
         return False
 
+    # Debug aid: a breakpoint set with BREAK=<symbol>; prints the registers, and with BREAK_BT,
+    # BREAK_DUMP and friends a backtrace or memory dumps.
     def on_break(self, uc, address, size, data):
         r = [uc.reg_read(UC_ARM_REG_R0 + i) for i in range(13)]
         print(f'[break] {self.syms.name(address)} ' + ' '.join(f'r{i}={v:#x}' for i, v in enumerate(r[:8])) + f' lr={self.syms.name(uc.reg_read(UC_ARM_REG_LR))}')
@@ -508,6 +533,8 @@ class Emulator:
         for m in re.finditer(rb'[\x20-\x7e]{12,}', blob):
             print(f'[emu] stack +{m.start():#x}: {m.group().decode()}')
 
+    # Prints the instruction at the current pc (disassembled when capstone is installed), for crash
+    # reports.
     def describe_pc(self):
         pc = self.uc.reg_read(UC_ARM_REG_PC)
         thumb = bool(self.uc.reg_read(UC_ARM_REG_CPSR) & 0x20)
@@ -528,6 +555,8 @@ class Emulator:
         for i in list(md.disasm(code, pc))[:3]:
             print(f'      {i.address:#x} {i.mnemonic} {i.op_str}')
 
+    # Prints the guest's call stack by following the frame-pointer chain (r7 on iOS), with symbol
+    # names.
     def backtrace(self, limit=24):
         fp = self.uc.reg_read(UC_ARM_REG_R7)
         frames = [self.uc.reg_read(UC_ARM_REG_PC), self.uc.reg_read(UC_ARM_REG_LR)]
@@ -559,6 +588,9 @@ class Emulator:
         for a in shown:
             print('   ', '...' if a is None else f'{a:#010x} {self.syms.name(a)}')
 
+    # Runs the app: the scheduler (sched.py) switches between guest threads, each running for a
+    # slice of instructions on the CPU, until the app exits, crashes or max_insns is reached.
+    # Prints a heartbeat (guest time, calls, frames) every few seconds.
     def run(self, max_insns=0, slice_insns=int(os.environ.get("PP_SLICE", 0))):
         from sched import Scheduler, Thread
         self.sched = Scheduler(self)

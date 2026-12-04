@@ -22,6 +22,8 @@ CONSTANT_ENDINGS = ('Key', 'Keys', 'Notification', 'Name', 'Domain', 'Identifier
                     'Category', 'Format', 'Error', 'Policy', 'Level', 'Hint', 'Property', 'Info')
 
 
+# Reads an unsigned LEB128 number (dyld's bind opcodes use them) at p; returns it and the next
+# position.
 def uleb(d, p):
     v = s = 0
     while True:
@@ -31,6 +33,7 @@ def uleb(d, p):
             return v, p
 
 
+# Reads a signed LEB128 number at p; returns it and the next position.
 def sleb(d, p):
     v = s = 0
     while True:
@@ -98,6 +101,8 @@ class MissingImports:
         self.arena = self.arena_end = 0
         self.warned = set()
 
+    # Finds the executable's bind entries for symbols no library in the firmware defines and
+    # handles each as described at the top of the file.
     def install(self, exe, system_defined):
         d = exe.data
         segs = [s[1] for s in exe.segments]
@@ -153,6 +158,7 @@ class MissingImports:
             for a in set(inits + ([entry & ~1] if entry else [])):
                 self.emu.uc.hook_add(UC_HOOK_CODE, self.fill, begin=a, end=a)
 
+    # Guest memory for the strings made for missing constants.
     def alloc(self, size):
         size = (size + 15) & ~15
         if self.arena + size > self.arena_end:
@@ -179,6 +185,8 @@ class MissingImports:
         self.emu.w32(var, cf)
         return var
 
+    # Just before the game's own code first runs: fills each missing constant with a string of its
+    # own name and each missing function with the stand-in.
     def fill(self, uc, address, size, data):
         if self.filled:
             return
@@ -192,6 +200,7 @@ class MissingImports:
             self.emu.w32(addr, made[sym])
         print(f'[imports] filled {len(self.slots)} launch-time slot(s) before the game\'s own code')
 
+    # What a missing function does when called: logs the caller once and returns 0.
     def stand_in(self):
         from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR
         lr = self.emu.uc.reg_read(UC_ARM_REG_LR)

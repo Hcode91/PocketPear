@@ -18,6 +18,7 @@ from unicorn.arm_const import *
 ANDROID = hasattr(__import__('sys'), 'getandroidapilevel')
 
 
+# Loads the first of these shared libraries that exists (names differ between Linux and Android).
 def _lib(*names):
     for n in names:
         try:
@@ -40,6 +41,9 @@ C = {'i': ctypes.c_int, 'u': ctypes.c_uint, 'f': ctypes.c_float, 'b': ctypes.c_u
      'z': ctypes.c_ssize_t}
 
 
+# A ctypes function for a host GL call. args/ret use the one-letter type codes of C (i int, u
+# unsigned, f float, p pointer...). Extension functions the GL library does not export by name are
+# looked up through eglGetProcAddress. Returns None when the host has no such function.
 def host(name, args, ret='v'):
     fn = getattr(_gl, name, None)
     if fn is None:
@@ -138,6 +142,10 @@ KNOWN_TURNS = {
     'jp.co.capcom.residentevil.en': 'ccw',     # Resident Evil Degeneration
 }
 
+# The guest's OpenGL ES. Each glXxx method below stands in for the guest function of that name: it
+# reads the guest's arguments from its registers (self.args), makes the same call on the host and
+# writes any results back into guest memory. Calls with only scalar arguments are generated from
+# the SCALAR table; ES 1 calls go to gles1.ES1.
 class GLES:
     def __init__(self, emu):
         self.emu = emu
@@ -205,6 +213,8 @@ class GLES:
         self.emu.map(a, size)
         return a
 
+    # Opens the host EGL display once, picks a config (ES 3, RGBA8, depth and stencil) and makes
+    # the small off-screen surface every host context draws on.
     def ensure_display(self):
         if self.display is not None:
             return
@@ -292,6 +302,8 @@ class GLES:
             return True
         return False
 
+    # Makes the host context that stands for a guest EAGLContext current. Vertex array state
+    # belongs to a context, so the current one's is saved and the new one's restored.
     def make_current(self, guest_ctx):
         if guest_ctx != self.host_guest:
             # Vertex array state is per context: keep each context's own
@@ -378,6 +390,9 @@ class GLES:
                 es2_impl()
         return call
 
+    # Builds the stand-in for a GL call whose arguments are all scalars (from the SCALAR table):
+    # converts each guest word to the C type the host expects (floats arrive as their bit patterns)
+    # and returns the result in r0.
     def scalar(self, name):
         spec = SCALAR[name]
         args, rtype = spec[0], spec[1]
@@ -406,6 +421,8 @@ class GLES:
                 print(f'[gles] {name} raised GL error {e:#x} (args {[hex(self.arg(i)) for i in range(4)]})')
         return call
 
+    # The stand-in for a GL function with no host implementation: logs it (twice at most) and
+    # returns 0.
     def missing(self, name):
         def call():
             n = self.unimplemented.get(name, 0) + 1
@@ -486,6 +503,9 @@ class GLES:
         ui = getattr(self.emu, 'ui', None)
         return {4: 'cw', 3: 'ccw'}.get(getattr(ui, 'orientation', 1))
 
+    # -[EAGLContext renderbufferStorage:fromDrawable:]: gives the bound renderbuffer storage the
+    # size of the game's CAEAGLLayer (its bounds times its contentsScale), as iOS does. This sets
+    # the size of the frames shown on the phone.
     def eagl_storage_from_drawable(self):
         guest, _cmd, target, layer = self.args(4)
         pw, ph = getattr(self.emu, 'screen_points', (320, 568))
@@ -525,6 +545,10 @@ class GLES:
             store()
             self.ret(1)
 
+    # -[EAGLContext presentRenderbuffer:]: a finished frame. Reads it back when the phone side wants
+    # it (or every PP_FRAME_EVERY frames, to save as a PNG), skips frames with nothing drawn that
+    # look like the last one, composites any UIKit views over it, hands it to the phone, and holds
+    # back a game that presents far more than sixty frames a second (vsync).
     def eagl_present(self):
         guest, _cmd, target = self.args(3)
         self.frame += 1
@@ -622,6 +646,8 @@ class GLES:
         _gl.glDeleteFramebuffers(1, ctypes.byref(fbo))
         return bytes(buf)
 
+    # Saves the current frame as frameNNNNN.png in PP_FRAMES (the desktop runs' way of seeing the
+    # picture).
     def save_frame(self, buf=None):
         w, h = self.screen
         if buf is None:
@@ -639,6 +665,9 @@ class GLES:
     def read(self, a, n):
         return self.emu.read(a, n) if a and n > 0 else b''
 
+    # glGetString answers as the iPhone 5's PowerVR SGX543 would (DEVICE_STRINGS), not as the host
+    # GPU: games choose paths by the renderer and extensions they find. Each string is copied into
+    # guest memory once.
     def glGetString(self):
         name, = self.args(1)
         if name not in self.strings:
@@ -651,6 +680,8 @@ class GLES:
             self.strings[name] = a
         self.ret(self.strings[name])
 
+    # glGenBuffers/Textures/Framebuffers...: the host makes the names and they are written to the
+    # guest's array.
     def gen(self, hostname):
         fn = host(hostname, 'ip')
         def call():
@@ -660,6 +691,7 @@ class GLES:
             self.emu.write(p, bytes(arr)[:4 * n])
         return call
 
+    # glDeleteBuffers and friends: the guest's array of names is read and passed to the host.
     def delete(self, hostname):
         fn = host(hostname, 'ip')
         def call():
@@ -669,6 +701,8 @@ class GLES:
             fn(n, arr)
         return call
 
+    # glBindTexture, remembering each texture's target and noting a game that binds a texture it
+    # deleted.
     def glBindTexture(self):
         target, name = self.args(2)
         if name:
@@ -704,6 +738,8 @@ class GLES:
             _gl.glBindTexture(target, prev if prev != name else 0)
             self.retired.add(name)
 
+    # Gen and Delete calls are built on demand from this table (see gen and delete);
+    # glDeleteTextures goes through retire_textures.
     def __getattr__(self, name):
         table = {'glGenBuffers': ('gen', 'glGenBuffers'), 'glGenTextures': ('gen', 'glGenTextures'),
                  'glGenFramebuffers': ('gen', 'glGenFramebuffers'), 'glGenRenderbuffers': ('gen', 'glGenRenderbuffers'),
@@ -744,6 +780,8 @@ class GLES:
         _gl.glBufferSubData(ctypes.c_uint(target), ctypes.c_ssize_t(off), ctypes.c_ssize_t(size), blob)
         self.shadow_write(target, off, blob)
 
+    # The number of bytes a w x h image of this format and type takes in guest memory, rows padded
+    # to 4 bytes (the default unpack alignment).
     def image_size(self, w, h, fmt, typ):
         comps = {0x1906: 1, 0x1909: 1, 0x190A: 2, 0x1907: 3, 0x1908: 4, 0x80E1: 4, 0x1902: 1}.get(fmt, 4)
         if typ in (0x8363, 0x8033, 0x8034):            # packed 16-bit
@@ -753,6 +791,8 @@ class GLES:
         row = (w * bpp + 3) & ~3                       # default unpack alignment 4
         return row * h
 
+    # glTexImage2D: copies the pixels out of guest memory. BGRA (an Apple extension) is swapped to
+    # RGBA, and storage given without pixels is filled with zeros as on iOS.
     def glTexImage2D(self):
         target, level, ifmt, w, h, border, fmt, typ, pixels = self.args(9)
         data = self.read(pixels, self.image_size(w, h, fmt, typ))
@@ -781,6 +821,8 @@ class GLES:
             data, fmt = bgra_to_rgba(data), 0x1908
         _gl.glTexSubImage2D(target, level, x, y, w, h, fmt, typ, data)
 
+    # glCompressedTexImage2D. PVRTC, the iPhone's own texture compression, has no support on
+    # Android GPUs, so it is decoded to RGBA on the CPU first.
     def glCompressedTexImage2D(self):
         target, level, ifmt, w, h, border, size, data = self.args(8)
         blob = self.read(data, size)
@@ -790,6 +832,7 @@ class GLES:
             return
         _gl.glCompressedTexImage2D(target, level, ifmt, w, h, border, size, blob)
 
+    # glReadPixels into guest memory; BGRA reads are made as RGBA and swapped.
     def glReadPixels(self):
         x, y, w, h, fmt, typ, pixels = self.args(7)
         size = self.image_size(w, h, fmt, typ)
@@ -800,6 +843,9 @@ class GLES:
             data = bgra_to_rgba(data)
         self.emu.write(pixels, data)
 
+    # glShaderSource: gathers the guest's source strings, fixes what desktop and Android GLSL
+    # compilers reject in iPhone shaders (fix_shader), and keeps the source for error reports.
+    # PP_SHADER_DUMP saves every shader to a folder.
     def glShaderSource(self):
         shader, count, strings, lengths = self.args(4)
         parts = []
@@ -840,6 +886,8 @@ class GLES:
         if not ok.value:
             self.report_shader_failure('program', prog, b'', host('glGetProgramInfoLog', 'uipp', 'v'))
 
+    # Logs why the host refused to compile or link a shader, with the source lines around the error
+    # (the first few failures only).
     def report_shader_failure(self, what, name, src, get_log):
         self.shader_failures = getattr(self, 'shader_failures', 0) + 1
         n = self.shader_failures
@@ -862,6 +910,8 @@ class GLES:
         elif n in (10, 100, 1000):
             print(f'[gles] {n} shaders or programs refused by the host so far')
 
+    # glGetXxxiv-style calls: the host fills a buffer, and as many values as the query returns
+    # (GET_COUNTS) are copied to the guest.
     def get_iv(self, hostname, nargs, count=1):
         fn = getattr(_gl, hostname)
         def call():
@@ -873,6 +923,8 @@ class GLES:
             self.emu.write(out, bytes(buf)[:4 * n])
         return call
 
+    # glGetIntegerv, with the iPhone's limits (DEVICE_LIMITS) in place of the host's, so a game
+    # sizes things as it did on the phone.
     def glGetIntegerv(self):
         pname, out = self.args(2)
         buf = (ctypes.c_int * 16)()
@@ -910,6 +962,7 @@ class GLES:
         _gl.glGetUniformfv(prog, loc, buf)
         self.emu.write(out, bytes(buf)[:4])
 
+    # glGetShaderInfoLog / glGetProgramInfoLog: copies the host's log to the guest, and prints it.
     def info_log(self, hostname):
         fn = getattr(_gl, hostname)
         def call():
@@ -950,6 +1003,8 @@ class GLES:
         prog, idx, name_p = self.args(3)
         _gl.glBindAttribLocation(prog, idx, self.emu.cstr(name_p).encode())
 
+    # glGetActiveUniform / glGetActiveAttrib: the name, size and type of one of a program's
+    # variables.
     def active(self, hostname):
         fn = getattr(_gl, hostname)
         def call():
@@ -968,6 +1023,8 @@ class GLES:
     def glGetActiveAttrib(self): self.active('glGetActiveAttrib')()
     def glGetActiveUniform(self): self.active('glGetActiveUniform')()
 
+    # glUniformNfv / iv / glUniformMatrixNfv: the values are read from guest memory as one array of
+    # count x comps numbers.
     def uniform_v(self, hostname, comps, ctype, matrix=False):
         fn = getattr(_gl, hostname)
         def call():
@@ -1070,6 +1127,8 @@ class GLES:
         _gl.glDrawArrays(mode, first, count)
         self.finish_client_arrays(vbo)
 
+    # Debug aid (PP_GL_EMPTYTEX): reports draws that sample a texture whose storage was never given
+    # pixels.
     def check_empty_textures(self):
         if not self.empty_textures:
             return
@@ -1085,6 +1144,9 @@ class GLES:
                     print(f'[gles] frame {self.frame}: program {prog} draws with texture {t} on unit {unit}, which holds no pixels')
         _gl.glActiveTexture(active)
 
+    # glDrawElements. With an index buffer bound the call goes straight through; otherwise the
+    # indices are read from guest memory. Vertex attributes kept in guest memory (client-side
+    # arrays) are uploaded first (upload_client_arrays).
     def glDrawElements(self):
         if self.empty_textures:
             self.empty_seen = getattr(self, 'empty_seen', set())
@@ -1179,6 +1241,8 @@ class GLES:
         _gl.glGetIntegerv(0x8895 if target == 0x8893 else 0x8894, ctypes.byref(b))   # ELEMENT/ARRAY_BUFFER_BINDING
         return b.value
 
+    # glMapBufferOES (see the comment below): the game writes a buffer's contents straight into
+    # guest memory.
     def glMapBufferOES(self):
         # The game gets guest memory holding the buffer's current contents (it may change only
         # part of it), and unmapping uploads it all. Mappings are kept per buffer object, not per
@@ -1201,6 +1265,8 @@ class GLES:
         self.mapped[(target, self.bound_buffer(target))] = (a, size.value, pages)
         self.ret(a)
 
+    # glUnmapBufferOES: uploads what the game wrote into a mapped buffer and keeps the guest pages
+    # for reuse.
     def glUnmapBufferOES(self):
         target, = self.args(1)
         a, size, pages = self.mapped.pop((target, self.bound_buffer(target)), (0, 0, 0))
@@ -1270,6 +1336,8 @@ OBJC = {
 }
 
 
+# Adds the glUniform*v, glUniformMatrix*fv and glVertexAttrib*fv methods to GLES, one per size, all
+# built on uniform_v and attrib_v.
 def _vector_methods():
     for n in (1, 2, 3, 4):
         setattr(GLES, f'glUniform{n}fv', lambda self, n=n: self.uniform_v(f'glUniform{n}fv', n, ctypes.c_float)())

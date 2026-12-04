@@ -43,6 +43,8 @@ class Clock:
     def wall(self):
         return EPOCH + self.now()
 
+    # Moves the guest clock on to when: in real-time mode by sleeping, in paced mode no faster than
+    # real time, otherwise straight away (a waiting game costs no wall time).
     def advance_to(self, when):
         if self.real:
             time.sleep(max(0, min(when - self.now(), 0.05)))
@@ -126,6 +128,8 @@ class Scheduler:
         t.deadline = (CLOCK.now() + timeout) if timeout is not None else None
         self.emu.uc.emu_stop()
 
+    # Whether thread t can run now: not dead or suspended, and either not waiting or its wait is
+    # over.
     def runnable(self, t, now):
         if t.dead or getattr(t, 'suspended', 0):
             return False

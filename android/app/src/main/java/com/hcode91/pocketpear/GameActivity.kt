@@ -51,6 +51,11 @@ class GameActivity : Activity() {
     private var videoW = 0
     private var videoH = 0
 
+    /**
+     * Sets up the game screen: an ImageView showing each frame the emulator presents (fit to the
+     * screen), a TextureView underneath for movies, touch handling, and a background thread running
+     * the game through the Python side.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -147,6 +152,10 @@ class GameActivity : Activity() {
         fun onExit() { ui.post { stopped() } }
     }
 
+    /**
+     * Shows the newest frame (posted to the UI thread by the emulator thread; frames that arrive
+     * while one is waiting replace it).
+     */
     private fun show() {
         val data = pending ?: return
         pending = null

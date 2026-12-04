@@ -57,6 +57,7 @@ class DisplayLinks:
         self.arena = self.arena_end = 0
         self.ret_stub = None
 
+    # Replaces the CADisplayLink methods in METHODS (QuartzCore) with the Python ones below.
     def install(self, stubs):
         names = dict(zip(self.emu.syms.names, self.emu.syms.addrs))
         made = 0
@@ -87,6 +88,8 @@ class DisplayLinks:
         lo, hi = struct.unpack('<II', struct.pack('<d', x))
         self.ret(lo, hi)
 
+    # Makes the guest CADisplayLink object: a small block of guest memory with the class pointer,
+    # so the game can retain and message it.
     def new_link(self, target, sel):
         if self.arena + 32 > self.arena_end:
             self.ret(0)

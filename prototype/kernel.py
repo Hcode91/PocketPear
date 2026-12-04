@@ -81,6 +81,12 @@ MACH_NAMES = {3: 'mach_absolute_time', 10: 'mach_vm_allocate', 12: 'mach_vm_deal
               59: 'swtch_pri', 60: 'swtch', 61: 'thread_switch', 62: 'clock_sleep', 24: 'mach_port_construct?'}
 
 
+# The iPhone's kernel, imitated. A guest svc instruction lands in on_interrupt, which works out
+# whether it is a BSD system call (negative numbers are Mach traps) or the entry of a guest
+# function replaced by Python (hle.Stubs), and calls the method for it. BSD calls are methods named
+# sys_<name> (names from bsdnums.json) and Mach traps trap_<name>; Mach messages to kernel ports go
+# on to mach.py. A call is answered with ret (the carry flag set means an errno) or, for Mach,
+# mret.
 class Kernel:
     def __init__(self, emu):
         self.svc_targets = {}      # svc address (| 1 in Thumb) -> Python function, or None
@@ -129,6 +135,8 @@ class Kernel:
         loads r4-r6, r8 for args 4-7 before svc."""
         return self.args(n)
 
+    # Returns from a BSD system call the way the iOS kernel does: carry clear and the value in r0
+    # (and r1 for 64-bit results), or carry set and an errno in r0.
     def ret(self, value, error=False, value_hi=None):
         cpsr = self.uc.reg_read(UC_ARM_REG_CPSR)
         if error:
@@ -161,6 +169,9 @@ class Kernel:
             return self.emu.stubs.funcs[n]
         return getattr(self.emu.hle, __import__('hle').FUNCS[imm - SVC_BASE].split('$')[0])
 
+    # Every guest svc arrives here. The answer for each svc address is worked out once and cached
+    # in svc_targets: a replaced guest function, an HLE pthread function, or a real system call by
+    # number (r12).
     def on_interrupt(self, uc, intno, data):
         if intno != 2:
             print(f'[kernel] interrupt {intno} at pc={uc.reg_read(UC_ARM_REG_PC):#x}')
@@ -229,6 +240,7 @@ class Kernel:
             self.exited = -1
             uc.emu_stop()
 
+    # svc 0x80000000: ARM platform calls (thread-local storage base, cache maintenance).
     def platform_call(self):
         # ARM machine-dependent calls: r3 selects the routine.
         op = self.uc.reg_read(UC_ARM_REG_R3)
@@ -243,6 +255,7 @@ class Kernel:
             print(f'[kernel] unknown platform call {op}')
             self.mret(0)
 
+    # svc 0 with r12 = 0: the indirect syscall(), whose number comes in r0.
     def indirect(self):
         # syscall(number, ...): the number is in r0 and the arguments follow one register up.
         regs = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R8)
@@ -284,6 +297,8 @@ class Kernel:
             print(f'[kernel] unimplemented {kind} {num} ({name}) args={[hex(a) for a in self.args(4)]} lr={lr:#x}')
 
     # ------------------------------------------------------------ BSD
+    # A BSD system call: run sys_<name> if there is one, otherwise log it once and return ENOSYS.
+    # Each sys_ method reads its arguments with self.args(n) and answers with self.ret.
     def bsd(self, num):
         name = BSD_NAMES.get(num, '?')
         h = getattr(self, 'sys_' + name.replace('?', ''), None)
@@ -349,6 +364,9 @@ class Kernel:
         self.emu.sched.add(t)
         return t
 
+    # bsdthread_create: a new guest thread. Maps its stack and pthread area (unless the caller gave
+    # its own), lays out the registers libc's thread start expects and hands the thread to the
+    # scheduler (sched.py).
     def sys_bsdthread_create(self):
         func, arg, stack, pthread, flags = self.args(5)
         PTHREAD_START_CUSTOM = 0x01000000
@@ -390,6 +408,8 @@ class Kernel:
         self.exited = -2
         self.uc.emu_stop()
 
+    # __pthread_kill: SIGABRT, SIGKILL, SIGBUS and SIGSEGV end the run with a backtrace (abort()
+    # comes through here); other signals are ignored.
     def sys_pthread_kill(self):
         port, sig = self.args(2)
         print(f'[kernel] signal {sig} sent to thread port {port:#x} by thread {self.cur.tid}')
@@ -402,6 +422,7 @@ class Kernel:
             return
         self.ret(0)
 
+    # kill: a game that kills itself (pid 0 or our pid 1234) ends the run with a backtrace.
     def sys_kill(self):
         pid, sig = self.args(2)
         if pid in (0, 1234) and sig in (6, 9):
@@ -419,6 +440,8 @@ class Kernel:
 
     WQ_FLAG_THREAD_REUSE = 0x00020000
 
+    # A libdispatch worker thread for one work-queue item, reusing a parked one when there is one
+    # (see below).
     def wq_thread(self, item, flags):
         # The kernel parks a worker when its item is done (op 4) and hands the next request to a
         # parked one, saying so with WQ_FLAG_THREAD_REUSE: libc then keeps its pthread_t, which
@@ -460,6 +483,8 @@ class Kernel:
         t.wq_stack = base
         return t
 
+    # workq_kernreturn: libdispatch's work queue. Adding an item starts (or reuses) a worker thread
+    # for it; a worker that returns parks until it is given another.
     def workq_op(self, op, item, affinity, prio):
         if op == 1:                       # WQOPS_QUEUE_ADD: run the item on a new worker
             t = self.wq_thread(item, prio & 0xffff)
@@ -500,6 +525,8 @@ class Kernel:
             print(f'[kernel] workq_kernreturn op={op:#x} item={item:#x} affinity={affinity} prio={prio}')
         self.workq_op(op, item, affinity, prio)
 
+    # gettimeofday from the shared guest clock (sched.CLOCK), which may run slower than real time
+    # when the phone cannot keep up (see the comment below).
     def sys_gettimeofday(self):
         tv, tz = self.args(2)
         from sched import CLOCK
@@ -546,6 +573,8 @@ class Kernel:
             path = posixpath.normpath(posixpath.join(self.cwd, path))
         return path
 
+    # chdir: the guest's working directory is kept here, and relative paths are resolved against it
+    # (guest_path).
     def sys_chdir(self):
         path = self.guest_path(self.args(1)[0])
         host = self.emu.host_path(path)
@@ -672,6 +701,10 @@ class Kernel:
     def sys_flock(self):
         self.ret(0)                          # one process: advisory locks always succeed
 
+    # open: maps the guest path to a host one (emu.host_path) and opens it. Writing is only allowed
+    # inside the app's own container and temporary folders; anything else is refused, so a game can
+    # never change the firmware files. Directories are opened as guest-only descriptors for
+    # getdirentries.
     def sys_open(self):
         path_p, flags, mode = self.args(3)
         path = self.guest_path(path_p)
@@ -739,6 +772,7 @@ class Kernel:
         self.ret(0)
     sys_close_nocancel = sys_close
 
+    # read from a guest descriptor (stdin reads as end of file).
     def sys_read(self):
         gfd, buf, n = self.args(3)
         if gfd == 0:
@@ -751,6 +785,7 @@ class Kernel:
         self.ret(len(data))
     sys_read_nocancel = sys_read
 
+    # pread: off_t is a 64-bit value split across r3 and r4.
     def sys_pread(self):
         gfd, buf, n, off_lo, off_hi = self.args(5)
         fd = self.hostfd(gfd)
@@ -761,6 +796,7 @@ class Kernel:
         self.emu.write(buf, data)
         self.ret(len(data))
 
+    # write: the game's stdout and stderr go to the run log as [guest out] / [guest err] lines.
     def sys_write(self):
         gfd, buf, n = self.args(3)
         data = self.emu.read(buf, n)
@@ -772,6 +808,8 @@ class Kernel:
         self.ret(os.write(fd, data))
     sys_write_nocancel = sys_write
 
+    # Writes to a guest descriptor; stdout and stderr become log lines (BT_ON_TEXT prints a
+    # backtrace when a given text appears, to find who wrote it).
     def write_bytes(self, gfd, data):
         if gfd in (1, 2):
             text = data.decode('utf-8', 'replace')
@@ -795,6 +833,7 @@ class Kernel:
             self.ret(n)
     sys_writev_nocancel = sys_writev
 
+    # readv: a read into several guest buffers, filled in order until the file runs out.
     def sys_readv(self):
         gfd, iov, cnt = self.args(3)
         fd = self.hostfd(gfd)
@@ -811,6 +850,7 @@ class Kernel:
         self.ret(total)
     sys_readv_nocancel = sys_readv
 
+    # lseek, with the 64-bit offset in r1:r2 (Apple's armv7 ABI) and the 64-bit result in r0:r1.
     def sys_lseek(self):
         gfd = self.args(1)[0]
         # Apple's armv7 ABI does not align 64-bit arguments to an even register pair: off_t
@@ -824,6 +864,8 @@ class Kernel:
         r = os.lseek(fd, off, whence)
         self.ret(r & 0xffffffff, value_hi=r >> 32)
 
+    # fcntl: the few commands games and libSystem use. Most only need a success answer; F_GETPATH
+    # returns the guest path the descriptor was opened with.
     def sys_fcntl(self):
         gfd, cmd, arg = self.args(3)
         fd = self.hostfd(gfd)
@@ -847,6 +889,7 @@ class Kernel:
             self.ret(EINVAL, True)
     sys_fcntl_nocancel = sys_fcntl
 
+    # A host stat result packed as iOS's struct stat (the 64-bit-inode layout or the older one).
     def stat_bytes(self, st, layout64):
         mode = st.st_mode
         if layout64:
@@ -858,6 +901,8 @@ class Kernel:
                            501, 501, 0, int(st.st_atime), 0, int(st.st_mtime), 0, int(st.st_ctime), 0,
                            st.st_size, (st.st_size + 511) // 512, 4096, 0, 0, 0, 0, 0)
 
+    # stat, lstat, fstat and their 64-bit forms. Failures on the game's own files go to the run
+    # log, as they explain most 'file not found' problems.
     def do_stat(self, layout64, follow=True, fd=None):
         if fd is None:
             path_p, buf = self.args(2)
@@ -948,6 +993,7 @@ class Kernel:
         self.emu.write(buf, bytes(out[:size]))
         self.ret(0)
 
+    # access: only whether the path exists is checked.
     def sys_access(self):
         path_p, mode = self.args(2)
         path = self.guest_path(path_p)
@@ -959,6 +1005,7 @@ class Kernel:
             self.emu.backtrace(20)
         self.ret(0) if ok else self.ret(ENOENT, True)
 
+    # readlink on the firmware's symbolic links (the root file system keeps them).
     def sys_readlink(self):
         path_p, buf, size = self.args(3)
         host = self.emu.host_path_raw(self.guest_path(path_p))
@@ -1038,6 +1085,8 @@ class Kernel:
             self.emu.w32(oldlen_p, len(val))
         self.ret(0)
 
+    # sysctl answers: the device (hw.machine iPhone5,2 or iPad2,1), CPU count, memory, page size
+    # and the kernel's version strings, as an iPhone 5 on iOS 6.1.4 gives them.
     def sysctl_value(self, mib):
         CTL_KERN, CTL_HW = 1, 6
         i32 = lambda v: struct.pack('<i', v)
@@ -1067,6 +1116,8 @@ class Kernel:
     # hardware address, as the routing socket lists them (an RTM_IFINFO message each).
     INTERFACES = [(1, 'lo0', 24, b''), (2, 'en0', 6, bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]))]
 
+    # The network interfaces reported to getifaddrs-style sysctls (a loopback and a Wi-Fi interface
+    # with a made-up MAC address), packed as the kernel's if_msghdr records.
     def interface_list(self, only_index=0):
         out = b''
         for index, name, iftype, mac in self.INTERFACES:
@@ -1109,6 +1160,8 @@ class Kernel:
         self.emu.write(buf, self.statfs_bytes())
         self.ret(0)
 
+    # getdirentries64: lists a directory for opendir/readdir, packed as dirent records, in pieces
+    # as the caller's buffer allows.
     def sys_getdirentries64(self):
         gfd, buf, size, basep = self.args(4)
         e = self.fds.get(gfd)
@@ -1156,6 +1209,7 @@ class Kernel:
         self.log(f'getdirentries64({e[1]!r}) -> {len(out)} bytes')
         self.ret(len(out))
 
+    # proc_info: what libSystem asks about its own process (its name, ids, work-queue state).
     def sys_proc_info(self):
         call, pid, flavor, arg_lo, arg_hi, buf, size = self.args(7)
         if call == 2 and flavor in (3, 13):      # PROC_PIDTBSDINFO / PROC_PIDT_SHORTBSDINFO
@@ -1177,6 +1231,8 @@ class Kernel:
             self.ret(EINVAL, True)
 
     # ------------------------------------------------------------ Mach traps
+    # A Mach trap (negative svc numbers): runs trap_<name>, or logs it once and fails. Traps answer
+    # with self.mret (a kern_return_t in r0).
     def mach_trap(self, num):
         name = MACH_NAMES.get(num, '?')
         h = getattr(self, 'trap_' + name.replace('?', ''), None)
@@ -1217,6 +1273,7 @@ class Kernel:
         self.emu.write(p, struct.pack('<II', 125, 3))       # 24 MHz -> ns
         self.mret(0)
 
+    # mach_vm_allocate: maps zeroed guest memory, at a chosen address or anywhere free.
     def trap_mach_vm_allocate(self):
         task, addr_p, size_lo, size_hi, flags = self.args(5)
         # mach_vm_size_t is 64-bit: r2:r3, flags in r4
@@ -1295,6 +1352,8 @@ class Kernel:
         p.value += waiters
         self.mret(0)
 
+    # Takes a Mach semaphore, or blocks the thread until another one signals it (or the timeout
+    # passes).
     def wait_on(self, p, timeout=None):
         if p.value > 0:
             p.value -= 1
@@ -1362,6 +1421,8 @@ class Kernel:
 
     def trap_mk_timer_destroy(self): self.mret(0)
 
+    # mk_timer_arm: the run loop's timers. The deadline is in mach_absolute_time ticks (24 MHz on
+    # this device); the scheduler fires the timer port when it passes.
     def trap_mk_timer_arm(self):
         name = self.uc.reg_read(UC_ARM_REG_R0)
         expire = self.uc.reg_read(UC_ARM_REG_R1) | (self.uc.reg_read(UC_ARM_REG_R2) << 32)   # uint64 in r1:r2 (Apple armv7 ABI: no even-pair alignment)
@@ -1371,6 +1432,7 @@ class Kernel:
         p.timer_deadline = expire / 24_000_000
         self.mret(0)
 
+    # mk_timer_cancel, giving back the deadline that was set.
     def trap_mk_timer_cancel(self):
         name, result_p = self.args(2)
         p = self.pr.get(name)
@@ -1381,6 +1443,10 @@ class Kernel:
             p.timer_deadline = None
         self.mret(0)
 
+    # mach_msg: sending and receiving Mach messages. Messages to kernel ports (task, host,
+    # thread...) are answered by mach.py; messages between the app's own ports, and to the system
+    # services imitated in services/, go through ports.py, and a receive with nothing waiting
+    # blocks the thread.
     def trap_mach_msg(self):
         from ports import MACH_SEND_MSG, MACH_RCV_MSG, MACH_RCV_TIMEOUT, MACH_RCV_TIMED_OUT, MACH_RCV_INVALID_NAME
         msg, option, send_size, rcv_size, rcv_name, timeout, notify = self.args(7)

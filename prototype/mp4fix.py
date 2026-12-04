@@ -12,6 +12,8 @@ import struct
 CONTAINERS = {b'moov', b'trak', b'mdia', b'minf', b'stbl'}
 
 
+# The boxes (atoms) of an MP4 file between o and end: offset, header size, total size and type of
+# each.
 def _boxes(d, o, end):
     while o + 8 <= end:
         size, typ = struct.unpack('>I4s', d[o:o + 8])

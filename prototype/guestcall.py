@@ -19,6 +19,8 @@ def fbits(x):
     return struct.unpack('<I', struct.pack('<f', x))[0]
 
 
+# Sets up the registers and stack for one guest call (arguments in r0-r3, the rest on the stack)
+# that returns to lr; r12 holds the function's address, with the Thumb bit when it is Thumb code.
 def set_call(emu, call, sp, lr):
     uc = emu.uc
     addr, args = call
@@ -56,6 +58,8 @@ class GuestCalls:
     def busy(self):
         return self.saved is not None
 
+    # Starts a sequence of calls on the main thread: its saved state is put aside and restored by
+    # finish().
     def start(self, gen, why):
         main = self.emu.sched.threads[0]
         try:
@@ -76,6 +80,8 @@ class GuestCalls:
         main.ready = main.complete = main.deadline = None
         main.why = why
 
+    # Loads the next call into the registers; it returns to the stub page, which lands in
+    # returned().
     def setup(self, call):
         addr, args = call
         args = [a & 0xffffffff for a in args]
@@ -87,6 +93,8 @@ class GuestCalls:
         self.uc.reg_write(UC_ARM_REG_LR, self.stub)
         self.uc.reg_write(UC_ARM_REG_R12, addr | (1 if addr in self.emu.syms.thumb else 0))
 
+    # A guest call has returned: its r0:r1 go back into the generator, which yields the next call
+    # or ends.
     def returned(self):
         r0, r1 = self.uc.reg_read(UC_ARM_REG_R0), self.uc.reg_read(UC_ARM_REG_R1)
         try:
@@ -100,6 +108,7 @@ class GuestCalls:
             return
         self.setup(call)          # bx r12 starts it
 
+    # Puts the main thread back exactly as it was before start().
     def finish(self):
         main = self.emu.sched.threads[0]
         ctx, ready, complete, deadline, why = self.saved
@@ -147,6 +156,7 @@ class InlineCalls:
         # the stub's own "bx lr" now goes to the trampoline, which calls r12
         self.uc.reg_write(UC_ARM_REG_LR, self.tramp)
 
+    # The replaced function's return value (one register, or a pair for 64-bit results).
     def set_result(self, v):
         if v is None:
             v = 0
@@ -156,6 +166,8 @@ class InlineCalls:
         else:
             self.uc.reg_write(UC_ARM_REG_R0, v & 0xffffffff)
 
+    # One of the inline calls has returned: the next is made, or, when the generator ends, the
+    # replaced function returns its result to its caller with the stack as it was.
     def returned(self):
         t = self.emu.sched.cur
         gen, lr, sp0, sp = self.sessions[t.tid][-1]

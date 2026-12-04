@@ -31,12 +31,15 @@ for _k, _v in _MIG.items():
     NAMES.setdefault(_k, _v[len('_kernelrpc_'):] if _v.startswith('_kernelrpc_') else _v)
 
 
+# A Mach message to one of the kernel's own ports (task, host, thread, clock, semaphore...).
 class MachMsg:
     def __init__(self, kernel):
         self.k = kernel
         self.emu = kernel.emu
         self.seen = {}
 
+    # A message to a kernel port: the routine named by its id (migids.json) runs as mig_<name> and
+    # returns the reply body, which is written back as the reply message.
     def msg(self, msg_p, option, send_size, rcv_size, rcv_name, timeout, notify):
         if not (option & MACH_SEND_MSG):
             if option & MACH_RCV_MSG:
@@ -118,6 +121,7 @@ class MachMsg:
             return ([p], None)
         return None
 
+    # task_info: TASK_DYLD_INFO tells libSystem where dyld keeps its list of loaded images.
     def mig_task_info(self, body, port):
         flavor, count = struct.unpack_from('<iI', body, 8)
         if flavor == 17:   # TASK_DYLD_INFO: all_image_info_addr(64), size(64), format
@@ -137,6 +141,8 @@ class MachMsg:
         desc = struct.pack('<IIHBB', 0, 0, 0, 0x11, 0) * 32
         return bytearray(struct.pack('<I', 32) + desc + NDR + struct.pack('<I', 0))
 
+    # vm_map (the MIG routine): maps memory, at an address the caller chose or anywhere free with
+    # the alignment its mask asks for.
     def mig_vm_map(self, body, port):
         # complex request: body count, memory object port descriptor, NDR, then the arguments
         address, size, mask, flags = struct.unpack_from('<IIII', body, 4 + 12 + 8)
@@ -152,6 +158,7 @@ class MachMsg:
         self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
         return struct.pack('<iI', KERN_SUCCESS, a)
 
+    # mach_ports_lookup: the task's registered ports, all null here.
     def mig_mach_ports_lookup(self, body, port):
         # The ports launchd registered for the task: an out-of-line array of three, all null.
         n = 3
@@ -218,6 +225,8 @@ class MachMsg:
                                        UC_ARM_REG_CPSR)
         return [UC_ARM_REG_R0 + i for i in range(13)] + [UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR]
 
+    # thread_get_state: another thread's registers (the garbage collector and crash reporters ask
+    # for these).
     def mig_thread_get_state(self, body, port):
         flavor, count = struct.unpack_from('<iI', body, 8)
         t = self.thread_for(port)
@@ -232,6 +241,7 @@ class MachMsg:
         n = min(count, 17)
         return struct.pack('<iI', KERN_SUCCESS, n) + struct.pack(f'<{n}I', *vals[:n])
 
+    # thread_set_state: sets another, stopped thread's registers.
     def mig_thread_set_state(self, body, port):
         flavor, count = struct.unpack_from('<iI', body, 8)
         t = self.thread_for(port)
@@ -257,6 +267,7 @@ class MachMsg:
             return struct.pack('<i', 15)
         return struct.pack('<iQ', KERN_SUCCESS, p.context)
 
+    # mach_port_type: what rights the task holds for a port name.
     def mig_mach_port_type(self, body, port):
         name, = struct.unpack_from('<I', body, 8)
         p = self.k.pr.get(name)

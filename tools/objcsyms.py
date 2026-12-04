@@ -15,6 +15,7 @@ def fo(a):
     for addr, size, off, _, _ in maps:
         if addr <= a < addr + size:
             return off + a - addr
+# Disassembles n bytes at guest address a from the shared cache (ARM or Thumb).
 def dis(a, n, thumb=None):
     if thumb is None:
         thumb = a in s.thumb

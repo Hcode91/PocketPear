@@ -46,6 +46,8 @@ class Launcher:
         if bundle and name == bundle and (self.port is None or replace):
             self.port = port
 
+    # Just before the app's main thread first waits on its purple port: sends the application-
+    # launch event once, which is what starts UIApplication on a device.
     def before_receive(self, rcv_name):
         if self.sent or self.port is None:
             return
@@ -187,6 +189,8 @@ class Touches:
         ts = [e[0] for e in self.events[:1]] + [e[0] for e in self.scripted[:1]]
         return min(ts) if ts else None
 
+    # Sends the touches that are due: from the PP_TOUCH script on desktop runs, or the live fingers
+    # the phone app reported.
     def deliver(self, now):
         if not self.k.launcher.sent:
             return

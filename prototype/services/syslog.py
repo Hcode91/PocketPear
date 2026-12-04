@@ -34,6 +34,8 @@ def parse(text):
 class SysLogger(MigServer):
     name = 'syslog'
 
+    # Every message to the system logger: its text (sent as out-of-line memory) is printed as a
+    # [log] line.
     def default(self, req):
         for addr, size in req.ool:
             try:

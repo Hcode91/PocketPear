@@ -29,6 +29,9 @@ REFRESH = 1.0                                             # recompose this often
 KEY = (255, 0, 255, 255)
 
 
+# Draws the app's UIKit views (see the top of the file) into a screen-sized overlay that gles.py
+# lays over each GL frame. Runs on the main thread while its run loop is idle, at most PP_UI_RATE
+# times a second and only when something may have changed.
 class Compositor:
     def __init__(self, emu):
         self.emu = emu
@@ -47,6 +50,8 @@ class Compositor:
                 names.setdefault(a.split(' (')[0], n)
         self.fn = names
 
+    # Checks the CoreGraphics and runtime functions it needs exist, then sets up the screen-sized
+    # bitmap the views are drawn into and the strings it will need in guest memory.
     def install(self, stubs):
         need = ['_objc_getClass', '_sel_registerName', '_CGColorSpaceCreateDeviceRGB', '_CGBitmapContextCreate',
                 '_CGContextTranslateCTM', '_CGContextScaleCTM', '_CGColorCreate', '_CGColorRetain', '_CGColorRelease',
@@ -76,6 +81,7 @@ class Compositor:
         main = self.emu.sched.threads[0]
         return not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')
 
+    # When the compositor (or a queued movie notification) next wants the main thread, or None.
     def next_due(self):
         if self.failed or self.calls is None or self.calls.busy():
             return None
@@ -89,6 +95,7 @@ class Compositor:
         # Only a pending change wakes a waiting app; the slow refresh happens while it runs.
         return self.last + 1 / MAX_RATE if self.dirty else None
 
+    # Borrows the idle main thread for a movie notification or a fresh composition of the views.
     def deliver(self):
         if self.failed or self.calls is None or self.calls.busy():
             return
@@ -135,6 +142,8 @@ class Compositor:
         r = yield (self.emu.objc_msgsend, [obj, s, *args])
         return r[0]
 
+    # Draws every window's layer tree into the bitmap with -renderInContext: (a generator run on
+    # the main thread), then takes the result (take).
     def compose(self):
         if not self.ctx:
             cs, _ = yield (self.fn['_CGColorSpaceCreateDeviceRGB'], [])
@@ -211,6 +220,8 @@ class Compositor:
         yield (self.fn['_objc_autoreleasePoolPop'], [pool])
         self.take(drawn)
 
+    # Turns the drawn bitmap into the overlay: the key colours where a GL layer or a movie view sit
+    # become transparent, so the GL frame or the host's video shows through.
     def take(self, drawn):
         img = np.frombuffer(self.emu.read(self.buf, self.w * self.h * 4), np.uint8).reshape(self.h, self.w, 4).copy()
         from movie import MOVIE_KEY

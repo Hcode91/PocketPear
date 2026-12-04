@@ -41,6 +41,8 @@ class AudioQueues:
         self.next_id = 0x51000001
         self.arena = self.arena_end = 0
 
+    # Replaces each AudioQueue function in FUNCS, and the system sound functions, with the Python
+    # ones below.
     def install(self, stubs):
         names = dict(zip(self.emu.syms.names, self.emu.syms.addrs))
         made = 0
@@ -95,6 +97,7 @@ class AudioQueues:
     def ret(self, v=0):
         self.uc.reg_write(UC_ARM_REG_R0, v & 0xffffffff)
 
+    # Guest memory for audio queue buffers (never freed: games allocate their few buffers once).
     def alloc(self, size):
         size = (size + 15) & ~15
         if self.arena + size > self.arena_end:
@@ -119,6 +122,8 @@ class AudioQueues:
             print(f'[audio] output queue {q:#x}: {fmt[0]:.0f} Hz, {fmt[6]} channel(s), {fmt[7]} bits, format {fmt[1]:#x}')
         self.ret(0)
 
+    # Makes an AudioQueueBuffer in guest memory: the header the API describes, then the data and
+    # any packet descriptions.
     def new_buffer(self, size, packets, out):
         a = self.alloc(BUFFER_HEADER + size + 16 * packets)
         data = a + BUFFER_HEADER
@@ -196,6 +201,7 @@ class AudioQueues:
 
     def AudioQueueSetProperty(self): self.ret(0)
 
+    # AudioQueueGetProperty: whether the queue is running; other properties read as zero.
     def AudioQueueGetProperty(self):
         q = self.queues.get(self.arg(0))
         prop, data, size_p = self.arg(1), self.arg(2), self.arg(3)
@@ -220,6 +226,7 @@ class AudioQueues:
     def AudioQueueAddPropertyListener(self): self.ret(0)
     def AudioQueueRemovePropertyListener(self): self.ret(0)
 
+    # AudioQueueGetCurrentTime: a zero time stamp (nothing plays yet).
     def AudioQueueGetCurrentTime(self):
         stamp = self.arg(2)
         if stamp:

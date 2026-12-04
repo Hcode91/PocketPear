@@ -19,6 +19,8 @@ import zlib
 
 
 # ---------------------------------------------------------------------------- byte sources
+# The firmware file as the user picked it, which may be split into parts (.001, .002...): one byte
+# range across all the parts' file descriptors.
 class Source:
     """Random access over one or more files read as one (split archives), via os.pread."""
 
@@ -31,6 +33,7 @@ class Source:
             pos += size
         self.size = pos
 
+    # Reads n bytes at offset off, across part boundaries.
     def pread(self, n, off):
         out = []
         for start, size, fd in self.parts:
@@ -91,6 +94,9 @@ def adc_decompress(data, out_len):
     return bytes(out)
 
 
+# An Apple UDIF disk image (.dmg): the 'koly' trailer points at a property list whose blkx table
+# lists the image's chunks, each stored raw, zero-filled, or compressed (zlib, bzip2 or ADC). Reads
+# decompress only the chunks they touch, so a 1 GB image is never unpacked whole.
 class UDIF:
     """A UDIF (.dmg) partition as a random-access byte source, decompressing chunks on demand."""
     SECTOR = 512
@@ -128,6 +134,7 @@ class UDIF:
         self.cache = {}
         self.types = sorted({c[2] for c in self.chunks})
 
+    # One chunk of the image, decompressed (the last few are cached).
     def chunk(self, i):
         got = self.cache.get(i)
         if got is not None:
@@ -151,6 +158,7 @@ class UDIF:
         self.cache[i] = data
         return data
 
+    # Reads n bytes of the disk image at offset off, chunk by chunk.
     def pread(self, n, off):
         import bisect
         out = []
@@ -175,6 +183,9 @@ class UDIF:
 
 
 # ---------------------------------------------------------------------------- HFS+
+# Just enough of an HFS+ volume (the iPhone's file system) to list and copy out every file: the
+# volume header, the catalog B-tree (folders, files, links), the extents overflow tree for
+# fragmented files, and HFS+ compression (decmpfs).
 class HFS:
     def __init__(self, src, offset=0):
         self.src, self.base = src, offset
@@ -195,6 +206,8 @@ class HFS:
         ext = [struct.unpack_from('>II', buf, off + 16 + 8 * i) for i in range(8)]
         return size, [e for e in ext if e[1]]
 
+    # Reads a file's fork (its data or resource fork) through its extents, including any listed in
+    # the extents overflow tree.
     def read_fork(self, fork, fid=None, ftype=0, off=0, n=None):
         size, ext = fork
         if fid is not None and (ftype, fid) in self.overflow:
@@ -216,6 +229,8 @@ class HFS:
             pos += length
         return b''.join(out)
 
+    # Every leaf record of a B-tree (the catalog or the extents tree), in order, following the leaf
+    # chain.
     def btree_leaves(self, fork, fid):
         head = self.read_fork(fork, fid, 0, 0, 512)
         first_leaf = struct.unpack_from('>I', head, 14 + 10)[0]
@@ -229,6 +244,7 @@ class HFS:
                 yield nd[offs[i]:offs[i + 1]]
             node = flink
 
+    # Collects the extra extents of fragmented files from the extents overflow B-tree.
     def read_extents_overflow(self):
         if not self.ext_fork[1]:
             return
@@ -257,6 +273,7 @@ class HFS:
             out[fid] = body[16:16 + size]
         return out
 
+    # mach_port_type: what rights the task holds for a port name.
     def decompress(self, attr, rfork, fid):
         magic, ctype, size = struct.unpack_from('<4sIQ', attr, 0)
         if magic != b'fpmc':
@@ -295,6 +312,8 @@ class HFS:
 PRIVATE = '\x00\x00\x00\x00HFS+ Private Data'
 
 
+# Copies every file, folder and symbolic link of an HFS+ volume to dest, rebuilding paths from the
+# catalog's parent ids and resolving hard links, with progress reports for the app's progress bar.
 def extract_hfs(hfs, dest, progress=None, label='Firmware'):
     folders = {1: ('', None)}                         # id -> (name, parent)
     files = []

@@ -8,6 +8,8 @@ import threading
 import time
 
 
+# Debug aid (PP_SAMPLE=seconds): samples the emulator thread's Python stack every 4 ms and prints
+# which functions the time went to.
 def start(period):
     target = threading.get_ident()
     own, incl = collections.Counter(), collections.Counter()

@@ -29,6 +29,8 @@ class Ios7:
         self.emu = emu
         self.uc = emu.uc
 
+    # Only for apps made for iOS 7 (wants_ios7): replaces -[UILabel initWithFrame:] with the
+    # version below.
     def install(self, stubs):
         if not wants_ios7(getattr(self.emu, 'info', {}) or {}):
             return
@@ -57,6 +59,7 @@ class Ios7:
         stubs.replace(init, self.label_init, init in self.emu.syms.thumb)
         print('[ios7] UILabel starts with a clear background, as on iOS 7')
 
+    # -[UILabel initWithFrame:] for an iOS 7 app: the label is made as usual (see init_steps).
     def label_init(self):
         uc = self.uc
         me, cmd = uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)
@@ -73,6 +76,8 @@ class Ios7:
             for s in ('_commonInit', 'clearColor', 'setBackgroundColor:', 'setOpaque:'):
                 self.cache[s], _ = yield (self.fn['_sel_registerName'], [self.str[s]])
 
+    # Runs UILabel's real initWithFrame: through super, then gives the label a clear background, as
+    # iOS 7 does (iOS 6 makes labels white, which iOS 7 apps never expect).
     def init_steps(self, me, cmd, x, y, w, h, tid):
         yield from self.lookup()
         sup = self.scratch + 0x200 + (tid % 128) * 8

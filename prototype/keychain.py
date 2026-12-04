@@ -86,6 +86,7 @@ class Keychain:
     def path(self):
         return os.path.join(self.emu.container, 'Library', 'Keychains', 'pocketpear-keychain.json')
 
+    # Loads the app's keychain file the first time it is needed.
     def load(self):
         if self.items is not None:
             return
@@ -110,6 +111,7 @@ class Keychain:
     def arg(self, n):
         return self.uc.reg_read(UC_ARM_REG_R0 + n)
 
+    # Guest memory for strings, data and scratch buffers handed to CoreFoundation.
     def alloc(self, size):
         size = (size + 15) & ~15
         if self.arena + size > self.arena_end:
@@ -148,6 +150,8 @@ class Keychain:
                 out[k] = v
         return out
 
+    # A CF object as a Python value: CFString to str, CFData to bytes, CFNumber to int or float,
+    # CFBoolean to bool, anything else to Unknown.
     def read_value(self, obj):
         if not obj:
             return None
@@ -198,6 +202,7 @@ class Keychain:
             return o, True
         return 0, False
 
+    # A new CFMutableDictionary holding these keys and values.
     def make_dict(self, d):
         out, _ = yield self.call('CFDictionaryCreateMutable', 0, 0, self.fn['_kCFTypeDictionaryKeyCallBacks'],
                                  self.fn['_kCFTypeDictionaryValueCallBacks'])
@@ -263,6 +268,8 @@ class Keychain:
     def SecItemAdd(self):
         self.calls.run(self.add(self.arg(0), self.arg(1)))
 
+    # SecItemAdd: stores a new item unless an item with the same primary key exists
+    # (errSecDuplicateItem), and returns it if the caller asked.
     def add(self, attrs_p, result_p):
         self.load()
         attrs = yield from self.read_dict(attrs_p)
@@ -291,6 +298,8 @@ class Keychain:
     def SecItemCopyMatching(self):
         self.calls.run(self.copy_matching(self.arg(0), self.arg(1)))
 
+    # SecItemCopyMatching: the first matching item, or all of them with kSecMatchLimitAll, in the
+    # form the r_ keys ask for.
     def copy_matching(self, query_p, result_p):
         self.load()
         query = yield from self.read_dict(query_p)
@@ -323,6 +332,7 @@ class Keychain:
     def SecItemUpdate(self):
         self.calls.run(self.update(self.arg(0), self.arg(1)))
 
+    # SecItemUpdate: changes the attributes (and value) of every matching item.
     def update(self, query_p, attrs_p):
         self.load()
         query = yield from self.read_dict(query_p)
@@ -343,6 +353,7 @@ class Keychain:
     def SecItemDelete(self):
         self.calls.run(self.delete(self.arg(0)))
 
+    # SecItemDelete: deletes every matching item.
     def delete(self, query_p):
         self.load()
         query = yield from self.read_dict(query_p)
@@ -369,6 +380,7 @@ class Unknown:
         return f'<CF object {self.obj:#x}>'
 
 
+# A stored value as JSON: a one-key object saying its type.
 def encode(v):
     if isinstance(v, bool):
         return {'b': v}
@@ -381,6 +393,7 @@ def encode(v):
     return {'s': str(v)}
 
 
+# The reverse of encode.
 def decode(v):
     if 'b' in v:
         return bool(v['b'])

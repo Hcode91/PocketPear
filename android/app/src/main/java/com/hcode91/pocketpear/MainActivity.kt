@@ -56,6 +56,10 @@ class MainActivity : Activity() {
     private var ready = false
     private var apps = JSONArray()
 
+    /**
+     * Builds the home screen: wallpaper, status bar, a notification banner, the pager of game icons
+     * with its page dots, and the dock with PocketPear's tools (Firmware, Add Game, Saves, Help).
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         py = pocketpear(this)
@@ -179,6 +183,10 @@ class MainActivity : Activity() {
     private val turns = arrayOf("auto", "ccw", "cw", "none")
     private val turnNames = arrayOf("automatic", "anticlockwise", "clockwise", "not turned")
     private fun turnLabel(path: String) = turnNames[turns.indexOf(prefs().getString("turn:$path", "auto")).coerceAtLeast(0)]
+    /**
+     * Lets the player turn a game's picture (for landscape games shown sideways); applies from the
+     * game's next start.
+     */
     private fun chooseTurn(name: String, path: String) {
         val now = turns.indexOf(prefs().getString("turn:$path", "auto")).coerceAtLeast(0)
         Sheets.actionSheet(this, "Turn $name's picture", turns.indices.map { which ->
@@ -197,6 +205,10 @@ class MainActivity : Activity() {
         if (::py.isInitialized) { py = pocketpear(this); refresh() }
     }
 
+    /**
+     * Asks for access to Internal storage so saves can live in Internal storage/PocketPear: 'all
+     * files access' on Android 11 and later, the storage permission before that.
+     */
     private fun askForFileAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -223,6 +235,10 @@ class MainActivity : Activity() {
 
     }
 
+    /**
+     * The banner at the top says what to do next: import the firmware, or allow file access for
+     * visible saves; hidden when neither is needed.
+     */
     private fun showBanner() {
         when {
             !ready -> {
@@ -284,6 +300,11 @@ class MainActivity : Activity() {
         pager.show(min(pager.page, max(0, pageCount - 1)), false)
     }
 
+    /**
+     * A game's icon on the home screen. Its own icon is read from the game's bundle on a background
+     * thread (Apple's crushed PNGs are converted the first time) and cached. Tap to play, long-
+     * press for its menu.
+     */
     private fun gameTile(name: String, path: String): IconTile {
         val tile = IconTile(this, name, dp(62))
         tile.image.setBackgroundColor(0x40FFFFFF)
@@ -317,6 +338,10 @@ class MainActivity : Activity() {
         return tile
     }
 
+    /**
+     * The long-press menu for a game: home screen shortcut, speed, turning the picture, clearing
+     * its data, removing it.
+     */
     private fun gameMenu(name: String, path: String) {
         val where = py.callAttr("data_path", path).toString()
         val rt = realtime(path)
@@ -403,6 +428,10 @@ class MainActivity : Activity() {
         startActivityForResult(i, req)
     }
 
+    /**
+     * The files picked for Firmware or Add Game: opened as file descriptors and handed to the
+     * Python side, which imports them on a background thread while the banner shows progress.
+     */
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
@@ -466,6 +495,10 @@ class MainActivity : Activity() {
 
     private fun version() = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
 
+    /**
+     * Report a Problem: how to get a useful log, then the GitHub issue form with the version filled
+     * in.
+     */
     private fun report() {
         Sheets.alert(this, "Report a Problem",
             "Turn on Detailed Log, play until the problem happens, then tap Copy Last Game's Log and paste it into the report.\n\n" +
@@ -477,6 +510,7 @@ class MainActivity : Activity() {
             })
     }
 
+    /** About: what PocketPear is, the trademark notice and the licences of what it includes. */
     private fun about() {
         Sheets.alert(this, "PocketPear ${version()}",
             "An alpha: plays iOS 6 iPhone and iPad games on Android with Apple's own frameworks, taken from firmware you supply. " +

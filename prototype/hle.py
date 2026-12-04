@@ -23,6 +23,9 @@ class Stubs:
         self.emu = emu
         self.funcs = []
 
+    # Replaces the guest function at addr: its first instructions become an svc with a special
+    # number, a return, and the index of func in self.funcs. When the guest calls it, the kernel
+    # finds the index and runs func instead (thumb says which instruction set the function is in).
     def replace(self, addr, func, thumb):
         n = len(self.funcs)
         self.funcs.append(func)
@@ -47,6 +50,8 @@ FUNCS = ['pthread_mutex_lock', 'pthread_mutex_trylock', 'pthread_mutex_unlock',
          'pthread_rwlock_trywrlock', 'pthread_rwlock_unlock']
 
 
+# A pthread mutex as kept on the Python side: the owning thread id and the lock count (for
+# recursive mutexes).
 class Mutex:
     def __init__(self):
         self.owner = None
@@ -81,12 +86,14 @@ class NativeMutex:
             self.uc.mutex_set(self.addr, o, n)
 
 
+# A condition variable: the threads waiting on it and those already woken.
 class Cond:
     def __init__(self):
         self.waiters = []          # threads waiting, in order
         self.woken = set()
 
 
+# A read-write lock: the writer (and its count) and how many read locks each thread holds.
 class RWLock:
     def __init__(self):
         self.readers = {}          # tid -> count
@@ -94,6 +101,9 @@ class RWLock:
         self.wcount = 0
 
 
+# The pthread mutex, condition variable and read-write lock functions of libsystem_c, run in
+# Python (see the top of the file for why). A thread that must wait is blocked in sched.py until
+# the lock is free.
 class Pthreads:
     def __init__(self, emu):
         self.emu = emu
@@ -102,6 +112,8 @@ class Pthreads:
         self.conds = {}
         self.rwlocks = {}
 
+    # Patches each function in FUNCS with an svc carrying its own number, so the kernel sends the
+    # call straight to the method of that name.
     def install(self, syms_by_name):
         n = 0
         for i, f in enumerate(FUNCS):
@@ -159,6 +171,8 @@ class Pthreads:
     def take(self, m):
         m.owner, m.count = self.sched.cur.tid, 1
 
+    # pthread_mutex_lock: takes a free mutex, counts a recursive relock, or blocks the thread until
+    # the owner unlocks it.
     def pthread_mutex_lock(self):
         a, = self.args(1)
         m = self.mutex(a)
@@ -180,6 +194,7 @@ class Pthreads:
                 self.sched.block(f'mutex {a:#x}', lambda: m.owner is None, complete)
         self.sched.block(f'mutex {a:#x}', lambda: m.owner is None, complete)
 
+    # pthread_mutex_trylock: like lock, but returns EBUSY instead of waiting.
     def pthread_mutex_trylock(self):
         a, = self.args(1)
         m = self.mutex(a)
@@ -194,6 +209,8 @@ class Pthreads:
             self.ret(EBUSY)
             self.sched.block('yield after trylock', lambda: True, lambda timed_out: None)
 
+    # pthread_mutex_unlock: only the owner may unlock; a recursive mutex is freed when its count
+    # reaches zero.
     def pthread_mutex_unlock(self):
         a, = self.args(1)
         m = self.mutex(a)
@@ -248,6 +265,7 @@ class Pthreads:
         sec, nsec = struct.unpack('<ii', self.emu.read(ts, 8))
         self.wait(c, m, CLOCK.now() + sec + nsec / 1e9)
 
+    # pthread_cond_signal: wakes one waiting thread (the first not already woken).
     def pthread_cond_signal(self):
         a, = self.args(1)
         c = self.conds.get(a)
@@ -271,6 +289,8 @@ class Pthreads:
     def rw(self, a):
         return self.rwlocks.setdefault(a, RWLock())
 
+    # pthread_rwlock_rdlock: allowed when no other thread holds the write lock; otherwise the
+    # thread waits.
     def pthread_rwlock_rdlock(self):
         a, = self.args(1)
         l, me = self.rw(a), self.sched.cur.tid
@@ -290,6 +310,8 @@ class Pthreads:
         else:
             self.ret(EBUSY)
 
+    # pthread_rwlock_wrlock: allowed when no other thread holds a read or write lock; otherwise the
+    # thread waits.
     def pthread_rwlock_wrlock(self):
         a, = self.args(1)
         l, me = self.rw(a), self.sched.cur.tid
@@ -309,6 +331,7 @@ class Pthreads:
         else:
             self.ret(EBUSY)
 
+    # pthread_rwlock_unlock: drops this thread's write lock, or one of its read locks.
     def pthread_rwlock_unlock(self):
         a, = self.args(1)
         l, me = self.rw(a), self.sched.cur.tid

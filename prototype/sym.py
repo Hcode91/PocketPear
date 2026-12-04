@@ -89,6 +89,8 @@ class Symbols:
             o += size
         return out
 
+    # Adds every image in the dyld shared cache (Apple's frameworks), with its symbols and
+    # Objective-C methods, at their addresses in the cache.
     def add_cache(self, cache):
         mo, mc, io, ic = struct.unpack_from('<4I', cache, 16)
         maps = [struct.unpack_from('<QQQ', cache, mo + 32 * i) for i in range(mc)]

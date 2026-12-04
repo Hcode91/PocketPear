@@ -69,6 +69,8 @@ def transform(m, v):
     return tuple(sum(m[k * 4 + i] * v[k] for k in range(4)) for i in range(4))
 
 
+# The rotation matrix glRotatef builds: angle degrees about the axis (x, y, z), column-major as GL
+# keeps it.
 def rotation(angle, x, y, z):
     n = math.sqrt(x * x + y * y + z * z)
     if n == 0:
@@ -98,6 +100,8 @@ def normal_matrix(m):
     return tuple(v * inv for v in r)
 
 
+# One texture unit's fixed-function state: whether texturing is on, its texture environment
+# (MODULATE, REPLACE, COMBINE with its sources and operands...) and its constant colour.
 class TexUnit:
     def __init__(self):
         self.enabled = False
@@ -119,6 +123,8 @@ class TexUnit:
                 tuple(self.scale))
 
 
+# One of the eight fixed-function lights: its colours, position (kept in eye space, as GL does),
+# spotlight and attenuation.
 class Light:
     def __init__(self, i):
         on = 1.0 if i == 0 else 0.0
@@ -132,6 +138,9 @@ class Light:
         self.att = [1.0, 0.0, 0.0]
 
 
+# OpenGL ES 1.1's fixed-function state (matrix stacks, lights, materials, fog, alpha test, texture
+# environments, client arrays), kept here and turned into a generated shader program at each draw
+# (see shaders and link at the end of the file).
 class ES1:
     def __init__(self, g):
         self.g = g
@@ -267,6 +276,8 @@ class ES1:
     def glEnable(self): self.set_cap(self.a(0), True)
     def glDisable(self): self.set_cap(self.a(0), False)
 
+    # glIsEnabled for the capabilities kept here rather than on the host (texturing, lighting, fog,
+    # alpha test, client arrays...).
     def glIsEnabled(self):
         cap = self.a(0)
         if cap == TEXTURE_2D:
@@ -373,6 +384,8 @@ class ES1:
     RGB_OPS = {OP_COLOR, OP_ONE_MINUS_COLOR, OP_ALPHA, OP_ONE_MINUS_ALPHA}
     ALPHA_OPS = {OP_ALPHA, OP_ONE_MINUS_ALPHA}
 
+    # glTexEnv: checks each value as an ES 1 driver would (games set values GL rejects, which must
+    # be ignored, not stored) and records it on the active texture unit.
     def tex_env(self, target, pname, values):
         u = self.units[self.unit]
         v0 = values[0]
@@ -612,6 +625,7 @@ class ES1:
             return self.through('glGetIntegerv')()
         self.g.emu.write(out, struct.pack(f'<{len(v)}i', *(int(round(x)) for x in v)))
 
+    # glGetFixedv: like glGetFloatv, answered in 16.16 fixed point.
     def glGetFixedv(self):
         pname, out = self.a(0), self.a(1)
         v = self.get_values(pname)
@@ -628,6 +642,8 @@ class ES1:
             return self.through('glGetBooleanv')()
         self.g.emu.write(out, bytes(int(bool(x)) for x in v))
 
+    # glGetString reports ES 1.1 and the ES 1 extensions of the iPhone's driver for an ES 1
+    # context.
     def glGetString(self):
         name = self.a(0)
         text = {0x1F02: ES1_VERSION, 0x1F03: ES1_EXTENSIONS}.get(name)
@@ -827,6 +843,9 @@ def env_code(k, fmt, env):
     return f'{pre}\n    c = clamp(vec4({rgb}, {a}), 0.0, 1.0);'
 
 
+# Writes the vertex and fragment shader for one combination of fixed-function state (the key:
+# lighting and how many lights, colour material, texture units in use, alpha test, fog, point
+# sprites). Programs are made once per key and kept.
 def shaders(key):
     lighting, lights, colmat, units, alpha, fog, points, psize_array = key
     vs = ['#version 100',
@@ -905,6 +924,7 @@ def shaders(key):
     return '\n'.join(vs + body), '\n'.join(fs + fb)
 
 
+# Compiles and links a generated vertex and fragment shader into a host program.
 def link(vs, fs):
     def compile_(kind, src):
         sh = _gl.glCreateShader(kind)

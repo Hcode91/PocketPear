@@ -2,6 +2,8 @@
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import *
 
+# Debug tool: records which code made each CoreFoundation object (by hooking a create function and
+# its return), to find who leaks or over-releases one.
 def install(emu, create=0x310b09dc):
     made = {}
     pending = {}

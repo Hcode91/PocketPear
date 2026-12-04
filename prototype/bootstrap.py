@@ -17,6 +17,10 @@ def port_reply(port, disposition):
     return bytearray(struct.pack('<I', 1) + struct.pack('<IIHBB', port, 0, 0, disposition, 0))
 
 
+# launchd's bootstrap service: looks up and registers named services. The services the app needs
+# from the system (SpringBoard's purple ports, backboardd, the render server, syslog...) are made
+# on first look-up by the stand-ins in services/; anything else is unknown, as on a device without
+# that daemon.
 class Bootstrap:
     def __init__(self, kernel):
         self.k = kernel

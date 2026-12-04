@@ -66,6 +66,9 @@ No Apple code, firmware or apps belong in this repository (see `.gitignore`).
 
 ## Development
 
+New to the code? [DEVELOPING.md](DEVELOPING.md) explains how the pieces fit together and where to
+start reading.
+
 - `prototype/` - the emulator itself (Python, with the CPU in `core/` on dynarmic's JIT, or
   Unicorn).
 - `tools/` - helpers that read the user's shared cache: a disassembler by symbol name, and the

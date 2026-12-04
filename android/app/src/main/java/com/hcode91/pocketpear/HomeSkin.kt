@@ -276,6 +276,7 @@ class Pager(c: Context) : FrameLayout(c) {
     var onResize: () -> Unit = {}
     private val pages get() = (0 until childCount).map { getChildAt(it) }
 
+    /** Shows page p, sliding to it unless animate is false. */
     fun show(p: Int, animate: Boolean = true) {
         page = p.coerceIn(0, max(0, childCount - 1))
         pages.forEachIndexed { i, v ->
@@ -290,6 +291,10 @@ class Pager(c: Context) : FrameLayout(c) {
         if (h != oh || w != ow) post { onResize() } else show(page, false)
     }
 
+    /**
+     * Takes over a gesture once it moves sideways past the touch slop, so the pages swipe; taps and
+     * long presses stay with the icons.
+     */
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; dragging = false }
@@ -301,6 +306,10 @@ class Pager(c: Context) : FrameLayout(c) {
         return dragging
     }
 
+    /**
+     * Pages follow the finger (with some give at either end); on release they move to the next
+     * page if dragged a fifth of the screen, otherwise back.
+     */
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { downX = e.x; return true }
@@ -364,6 +373,7 @@ class Banner(c: Context) : LinearLayout(c) {
             addView(track, LayoutParams(-1, c.dpi(4)).apply { topMargin = c.dpi(8) })
         }, LayoutParams(0, -2, 1f))
     }
+    /** Sets the banner's title and text, with a progress bar when progress is 0-100. */
     fun set(heading: String, text: String, progress: Int = -1) {
         title.text = heading; body.text = text
         track.visibility = if (progress >= 0) VISIBLE else GONE
@@ -379,6 +389,7 @@ object Sheets {
     class Choice(val label: String, val destructive: Boolean = false, val preferred: Boolean = false,
                  val checked: Boolean = false, val action: () -> Unit = {})
 
+    /** A borderless dialog showing content at gravity over a dimmed screen. */
     private fun dialog(a: Activity, content: View, gravity: Int, dim: Float = 0.45f): Dialog {
         val d = Dialog(a)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -393,6 +404,10 @@ object Sheets {
         return d
     }
 
+    /**
+     * One tappable row of an alert, action sheet or menu: red for a destructive choice, bold for
+     * the preferred one, blue when centred (alerts and sheets), with a tick when checked.
+     */
     private fun row(a: Activity, ch: Choice, center: Boolean, bold: Boolean, onTap: () -> Unit) = TextView(a).apply {
         text = if (ch.checked) "${ch.label}   ✓" else ch.label
         textSize = 17f

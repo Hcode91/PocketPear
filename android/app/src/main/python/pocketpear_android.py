@@ -110,6 +110,9 @@ def import_firmware(fds, names, files_dir, progress=None):
             os.close(fd)
 
 
+# Firmware given as a .zip: either the root folder zipped up (its files are extracted as they are)
+# or a zip holding the .dmg (read in place when stored uncompressed, otherwise unzipped to the
+# cache first).
 def _firmware_from_zip(src, files_dir, tmp, progress):
     import fwimport
     zf = zipfile.ZipFile(fwimport.SourceFile(src))
@@ -195,6 +198,7 @@ def firmware_ready(files_dir):
     return os.path.exists(os.path.join(files_dir, 'firmware', 'root', CACHE_IN_ROOT))
 
 
+# The installed games, as JSON for the app's home screen: each .app folder with its display name.
 def list_apps(files_dir):
     d = os.path.join(files_dir, 'apps')
     out = []
@@ -295,6 +299,8 @@ class _Log:
         self.part = ''
         self.in_traceback = False
 
+    # Splits the output into lines: with Detailed log on everything goes to run.log; otherwise only
+    # the lines in SHOW (and whole tracebacks) do. Those lines also go to the app (onLog).
     def write(self, s):
         if self.detailed:
             self.f.write(s)
@@ -423,6 +429,7 @@ def movie_info(pid, seconds, width, height):
         e.movies.inbox.append(('info', int(pid), float(seconds), (float(width), float(height))))
 
 
+# Asks a running game to stop (the Back button): the emulator stops at the next instruction it can.
 def stop():
     e = _emu
     if e is not None:

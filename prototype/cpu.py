@@ -21,6 +21,8 @@ REGS.update({UC_ARM_REG_SP: 13, UC_ARM_REG_LR: 14, UC_ARM_REG_PC: 15, UC_ARM_REG
 IGNORED = {UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC}   # VFP is always on in dynarmic
 
 
+# Where libppcpu.so (the dynarmic CPU core) is: LIBPPCPU_PATH, next to this file (the phone app),
+# or core/build (desktop builds).
 def library_path():
     p = os.environ.get('LIBPPCPU_PATH')
     if p:
@@ -35,6 +37,7 @@ def library_path():
 _lib = None
 
 
+# Loads libppcpu once and declares the C signatures of its functions.
 def lib():
     global _lib
     if _lib is None:
@@ -92,6 +95,7 @@ class DynContext:
         o = self._at(reg)
         return 0 if o is None else int.from_bytes(self.buf.raw[o:o + 4], 'little')
 
+    # Writing pc follows Unicorn: bit 0 set means Thumb, so it is moved into the CPSR's T bit.
     def reg_write(self, reg, value):
         o = self._at(reg)
         if o is None:
@@ -195,6 +199,8 @@ class DynUc:
             return 0
         return self.L.ppcpu_reg(self.h, i)
 
+    # Registers r0-r14 are written straight into the core's register block when it is mapped; pc,
+    # cpsr and the rest go through the library.
     def reg_write(self, reg, value):
         i = REGS.get(reg)
         if i is None:
@@ -241,6 +247,9 @@ class DynUc:
     def emu_stop(self):
         self.stopping = True
 
+    # Unicorn's emu_start, on dynarmic: runs until stopped, a time or instruction limit, or a
+    # fault. svc instructions and code hooks return to Python, which runs the callbacks Unicorn
+    # would have called (on_interrupt, code hooks) and carries on.
     def emu_start(self, begin, until, timeout=0, count=0):
         self.reg_write(UC_ARM_REG_PC, begin)
         self.stopping = False
@@ -273,6 +282,8 @@ class DynUc:
                 self._fail(r)
             # an instruction count restarts after each stop (slices are only a debugging aid)
 
+    # A stop the callbacks did not handle: a fault on unmapped memory goes to the unmapped-memory
+    # hooks first (which may map it), otherwise it is raised as Unicorn would raise it.
     def _fail(self, r):
         if r == FAULT:
             addr, write = self.i0.value, self.i1.value
@@ -290,6 +301,8 @@ class DynUc:
         raise UcError(UC_ERR_EXCEPTION)
 
 
+# The CPU for a run: dynarmic's JIT (libppcpu) with PP_CPU=dynarmic, as the phone app sets,
+# otherwise Unicorn.
 def make_cpu():
     if os.environ.get('PP_CPU', '').lower() == 'dynarmic':
         try:

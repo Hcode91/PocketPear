@@ -9,6 +9,8 @@ import struct
 import zlib
 
 
+# The icon file names an app's Info.plist lists (CFBundleIconFiles and friends), then the usual
+# Icon.png names.
 def _candidates(app_dir):
     try:
         info = plistlib.load(open(os.path.join(app_dir, 'Info.plist'), 'rb'))
@@ -52,6 +54,8 @@ def _chunk(kind, body):
     return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
 
 
+# Undoes Apple's 'crushed' PNG (pngcrush -iphone): CgBI chunk, raw deflate and BGRA pixels with
+# premultiplied alpha, as found in every app's icons, into an ordinary PNG.
 def _uncrush(d):
     ihdr, idat = None, b''
     for kind, body in _chunks(d):

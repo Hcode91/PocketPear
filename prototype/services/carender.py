@@ -24,6 +24,7 @@ class RenderServer(MigServer):
             ui.mark_dirty()
         return self.reply(req, ret=0)
 
+    # 40215: the render server's display information, which QuartzCore reads before it registers.
     def msg_40215(self, req):
         self.info_calls = getattr(self, 'info_calls', 0) + 1
         if self.info_calls in (2, 1000):
@@ -33,6 +34,7 @@ class RenderServer(MigServer):
         r = self.reply(req, data=struct.pack('<I', 0), ool=[b''])
         return [(r, self.take_ool())]
 
+    # 40203: registers a QuartzCore client, giving it a context id.
     def msg_40203(self, req):
         # Register a client: the reply names the port its context talks to, and two numbers
         # (the context ID, and a second one QuartzCore stores beside it).
@@ -42,6 +44,7 @@ class RenderServer(MigServer):
         print(f'[carender] client {req.args[:4].hex()} registered, context {ctx:#x}')
         return self.reply(req, data=struct.pack('<II', ctx, 0), ports=[(self.port, 0x11)])
 
+    # 40201: see below.
     def msg_40201(self, req):
         # A simple routine (no reply port in the header) carrying a send-once right the client
         # then waits on with no timeout: QuartzCore sends it while displaying a layer whose

@@ -27,6 +27,8 @@ STOPPED, PLAYING, PAUSED = 0, 1, 2
 ENDED, ERROR, USER_EXITED = 0, 1, 2
 
 
+# One guest MPMoviePlayerController: what it plays, its state (stopped, playing, paused), its view,
+# and where playback stands, measured on the guest clock.
 class Player:
     def __init__(self, obj):
         self.obj = obj
@@ -95,6 +97,9 @@ def dbits(x):
     return struct.unpack('<II', struct.pack('<d', x))
 
 
+# The replaced MPMoviePlayerController and MPMoviePlayerViewController methods (METHODS lists
+# them), the players they make, and the notifications waiting to go out. The phone side plays the
+# actual movie (sink); events come back through inbox.
 class Movies:
     def __init__(self, emu):
         self.emu = emu
@@ -107,6 +112,8 @@ class Movies:
         self.dealloc_real = None
         self.calls = None
 
+    # Replaces each controller method in METHODS with the Python one named there, and the view
+    # controller's methods likewise.
     def install(self, stubs):
         names = {}
         for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
@@ -156,6 +163,8 @@ class Movies:
     def player(self):
         return self.players.get(self.arg(0))
 
+    # A selector by name, registered with the Objective-C runtime once and then kept (a generator,
+    # run with InlineCalls).
     def sel(self, name):
         if not hasattr(self, '_sels'):
             self._sels = {}
@@ -166,6 +175,7 @@ class Movies:
             self._sels[name] = r
         return self._sels[name]
 
+    # Copies a string into a guest page kept for the module's strings, and returns its address.
     def cstring(self, s):
         if not getattr(self, '_strpage', 0):
             self._strpage = self.emu.find_free(0x4000)
@@ -211,6 +221,8 @@ class Movies:
         yield from self.set_url(p, url)
         return obj
 
+    # Sets the movie a player plays: keeps (retains) the NSURL and works out its file path on the
+    # host.
     def set_url(self, p, url):
         if p.url:
             yield from self.send(p.url, 'release')
@@ -243,6 +255,8 @@ class Movies:
         p = self.player()
         self.ret(p.url if p else 0)
 
+    # -setContentURL:, which stops whatever was playing and starts the new movie if the old one was
+    # playing.
     def m_set_content_url(self):
         p = self.player()
         if p is None:
@@ -265,6 +279,8 @@ class Movies:
             self.post(p, 'MPMoviePlayerLoadStateDidChangeNotification')
         self.ret(0)
 
+    # Starts (or resumes) playback: posts the load state change and asks the host player to play
+    # the file. A movie with no file ends at once with an error, as on a device.
     def start(self, p):
         if not p.prepared:
             p.prepared = True
@@ -289,6 +305,7 @@ class Movies:
             self.start(p)
         self.ret(0)
 
+    # -pause: the position is remembered so -play resumes from it.
     def m_pause(self):
         p = self.player()
         if p and p.state == PLAYING:
@@ -303,6 +320,7 @@ class Movies:
         if p.state != STOPPED and self.sink is not None:
             self.sink('stop', p.id, p.path, p.repeat)
 
+    # -stop: the host player stops and the game is told playback finished (reason: ended).
     def m_stop(self):
         p = self.player()
         if p and p.state != STOPPED:
@@ -313,6 +331,7 @@ class Movies:
             self.post(p, 'MPMoviePlayerPlaybackDidFinishNotification', ENDED)
         self.ret(0)
 
+    # -skipToBeginning: play again from the start.
     def m_skip_to_beginning(self):
         p = self.player()
         if p:
@@ -369,6 +388,7 @@ class Movies:
         p = self.player()
         self.ret(1 if p and p.repeat else 0)
 
+    # -setRepeatMode:, passed to a host player that is already playing (see below).
     def m_set_repeat(self):
         # Bioshock starts its intro movie and only then sets "no repeat"; a host player already
         # looping has to be told, or the movie plays for ever and the game waits on its end.
@@ -433,6 +453,8 @@ class Movies:
     def m_ignore(self):
         self.ret(0)
 
+    # -methodSignatureForSelector: for selectors not replaced here: logs each unknown call once, so
+    # a missing method shows in the run log instead of crashing the game.
     def m_signature(self):
         sel = self.arg(2)
         if not hasattr(self, '_unknown'):
@@ -470,6 +492,8 @@ class Movies:
     def m_minus_one_double(self):
         self.ret_double(-1.0)
 
+    # -dealloc: the player is forgotten, its host playback stopped and its pending notifications
+    # dropped; then its URL is released and NSObject's dealloc runs ([super dealloc]).
     def m_dealloc(self):
         obj = self.arg(0)
         p = self.players.pop(obj, None)
@@ -506,6 +530,8 @@ class Movies:
         r = yield (self.fn['_objc_msgSendSuper2'], [self._super_struct, s, *args])
         return r[0]
 
+    # MPMoviePlayerViewController's init: makes its own MPMoviePlayerController for the URL, as
+    # UIKit's does.
     def vc_setup(self, me, url):
         me = yield from self.super_send(me, 'MPMoviePlayerViewController', 'init')
         if not me:
@@ -527,6 +553,7 @@ class Movies:
     def vc_player(self):
         self.ret(self.view_controllers.get(self.arg(0), 0))
 
+    # -loadView: the view controller's view is its player's view.
     def vc_load_view(self):
         me = self.arg(0)
         player = self.view_controllers.get(me)
@@ -552,6 +579,7 @@ class Movies:
     def vc_no(self):
         self.ret(0)
 
+    # The view controller's dealloc: stops and releases its player.
     def vc_dealloc(self):
         me = self.arg(0)
         player = self.view_controllers.pop(me, 0)
@@ -620,6 +648,8 @@ class Movies:
                 yield from self.post_job(p, name, reason)
         return all_of()
 
+    # Posts one notification on the guest's NSNotificationCenter, with the finish reason in its
+    # userInfo when there is one (a generator for GuestCalls on the main thread).
     def post_job(self, p, name, reason):
         var = self.names.get(f'_{name} (MediaPlayer)')
         if var is None:
@@ -645,6 +675,9 @@ class Movies:
             print(f'[movie] player {p.id} was released; {name} not posted')
         yield (self.fn['_objc_autoreleasePoolPop'], [pool])
 
+    # When the movie module next needs the main thread: at once for pending notifications or host
+    # events, every 0.1 s while the host plays, or, with no host player (desktop runs), when a
+    # movie's PP_MOVIE_SECONDS are up.
     def next_due(self):
         if self.posts or self.inbox:
             return CLOCK.now()

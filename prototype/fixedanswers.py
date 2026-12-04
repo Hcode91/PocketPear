@@ -18,6 +18,7 @@ class FixedAnswers:
         self.uc = emu.uc
         self.version = None
 
+    # Replaces -[UIDevice systemVersion] when the functions it needs are present.
     def install(self, stubs):
         names = {}
         for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
@@ -41,6 +42,8 @@ class FixedAnswers:
         me = self.uc.reg_read(UC_ARM_REG_R0)
         self.calls.run(self.ask(me))
 
+    # Asks MobileGestalt for ProductVersion once, as UIKit would, and keeps the string (retained)
+    # for every later call.
     def ask(self, me):
         send = self.fn['_objc_msgSend']
         sel, _ = yield (self.fn['_sel_registerName'], [self.str['deviceInfoForKey:']])

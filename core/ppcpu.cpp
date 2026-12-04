@@ -126,6 +126,13 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return i < 4 ? r[i] : load<u32>(r[13] + 4 * (i - 4));
     }
 
+    /**
+     * A replaced GL function whose host call is simple enough to make right here, without returning
+     * to Python: the svc that starts a replaced guest function is followed by its index, and glfns
+     * (registered by gles.py) says which host function it is and how to pass its arguments. Done
+     * only on the thread that owns the GL context. Saves a trip to Python for the hundreds of GL
+     * calls a frame makes.
+     */
     bool fast_gl(u32 swi) {
         auto& r = jit->Regs();
         bool thumb = jit->Cpsr() & 0x20;
@@ -180,6 +187,11 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return true;
     }
 
+    /**
+     * The svc instructions answered inside the core: the fast GL calls above, and pthread mutex
+     * lock, trylock and unlock when no other thread holds the mutex (the common case). Anything
+     * else returns to Python.
+     */
     bool fast_svc(u32 swi) {
         if (fast_gl(swi)) return true;
         bool lock = swi == svc_lock[0] || swi == svc_lock[1];
@@ -246,6 +258,10 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return p ? p + (a & (PAGE - 1)) : nullptr;
     }
 
+    /**
+     * Maps guest memory: one anonymous host block, entered into the page table page by page. Fails
+     * if any page is already mapped.
+     */
     int map(u32 addr, u32 size) {
         if ((addr | size) & (PAGE - 1) || size == 0) return -1;
         for (u64 a = addr; a < u64(addr) + size; a += PAGE)
@@ -258,6 +274,10 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return 0;
     }
 
+    /**
+     * Unmaps guest memory, splitting host blocks that are only partly covered and freeing those
+     * that are wholly unmapped.
+     */
     int unmap(u32 addr, u32 size) {
         if ((addr | size) & (PAGE - 1)) return -1;
         u64 end = u64(addr) + size;
@@ -281,6 +301,7 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return 0;
     }
 
+    /** Copies guest memory out, page by page; -1 if any page is unmapped. */
     int read(u32 addr, u8* out, u32 n) {
         while (n) {
             u8* p = host(addr);
@@ -292,6 +313,10 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return 0;
     }
 
+    /**
+     * Copies into guest memory, page by page, and tells dynarmic to forget any code it compiled
+     * from the bytes written (a game or dyld may write code).
+     */
     int write(u32 addr, const u8* in, u32 n) {
         u32 a0 = addr, n0 = n;
         while (n) {
@@ -306,6 +331,7 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return 0;
     }
 
+    /** Records a fault on unmapped memory and stops the CPU so Python can handle it. */
     void fault(u32 addr, bool is_write) {
         if (reason == STOPPED) {
             reason = FAULT;
@@ -315,6 +341,10 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         jit->HaltExecution();
     }
 
+    /**
+     * Reads a little-endian value from guest memory, byte by byte, for dynarmic's memory
+     * callbacks (MemoryRead8...64 below). An unmapped byte records a fault and reads as 0.
+     */
     template <typename T>
     T load(u32 a) {
         T v = 0;
@@ -414,6 +444,11 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
     static constexpr u64 CHUNK = 1u << 20;
     static constexpr auto HALTS = Dynarmic::HaltReason::UserDefined1 | Dynarmic::HaltReason::UserDefined2;
 
+    /**
+     * Runs the guest for up to count instructions or timeout_us microseconds, or a single
+     * instruction when stepping past a code hook. Returns why it stopped (svc, hook, fault...) for
+     * Python to handle.
+     */
     int run(u64 count, u64 timeout_us, bool step) {
         reason = STOPPED;
         info0 = info1 = 0;
@@ -443,6 +478,10 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         return reason;
     }
 
+    /**
+     * Saves the CPU state (registers, flags, VFP/NEON registers, the thread pointer) for a thread
+     * switch.
+     */
     void save(Context* c) {
         std::memcpy(c->regs, jit->Regs().data(), sizeof c->regs);
         c->cpsr = jit->Cpsr();
@@ -452,6 +491,7 @@ struct CPU final : Dynarmic::A32::UserCallbacks {
         c->tpidrurw = tpidrurw;
     }
 
+    /** Restores a state saved by save(). */
     void restore(const Context* c) {
         std::memcpy(jit->Regs().data(), c->regs, sizeof c->regs);
         jit->SetCpsr(c->cpsr);

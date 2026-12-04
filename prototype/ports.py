@@ -36,6 +36,8 @@ def trailer(option, seqno=0, token=TOKEN_KERNEL):
     return t[:size]
 
 
+# One Mach port: what it is (a receive right, a port set, a kernel object), the messages queued on
+# it, and the sets it belongs to.
 class Port:
     def __init__(self, name, kind):
         self.name = name

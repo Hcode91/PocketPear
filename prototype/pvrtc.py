@@ -35,6 +35,9 @@ def _colours(words):
     def expand(v, bits):
         return (v << (8 - bits)) | (v >> (2 * bits - 8)) if bits >= 4 else (v << (8 - bits)) | (v << (8 - 2 * bits)) | (v >> (3 * bits - 8) if 3 * bits >= 8 else 0)
 
+    # One of a block's two PVRTC colours (is_b says which) as 8-bit RGBA. The top bit says
+    # whether it is opaque (5-bit channels; colour A has one bit less of blue) or translucent
+    # (4-bit channels, A again a bit less of blue, and a 3-bit alpha).
     def unpack(c, is_b):
         opaque = (c >> 15) & 1
         r = np.where(opaque, (c >> 10) & 0x1f, ((c >> 8) & 0xf) << 1 | ((c >> 11) & 1))
@@ -49,6 +52,9 @@ def _colours(words):
     return unpack(a16, False), unpack(b16, True)
 
 
+# Decodes a PVRTC texture (2 or 4 bits per pixel) to RGBA, as numpy arrays: each block's two
+# colours are bilinearly interpolated with its neighbours', then mixed by the block's per-pixel
+# weights.
 def decode(data, width, height, bpp=4):
     bw = 4 if bpp == 4 else 8
     nbx, nby = max(width // bw, 2), max(height // 4, 2)
