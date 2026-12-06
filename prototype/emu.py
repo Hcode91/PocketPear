@@ -291,6 +291,9 @@ class Emulator:
         exe_host = os.path.join(self.app_dir, argv[0].split('/')[-1])
         exe = MachO(open(exe_host, 'rb').read())
         self.load_segments(exe)
+        if self.ios >= 10:
+            import oldcode
+            oldcode.fix_direct_dealloc(self, exe)
         dyld = MachO(open(self.host_path(exe.dylinker), 'rb').read())
         # iOS 6's dyld asks for 0x2fe00000; later ones (iOS 9 and up) are linked at 0 and the kernel
         # slides them, so they don't sit on the app's own pages. They rebase themselves from where

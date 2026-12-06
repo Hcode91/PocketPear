@@ -82,6 +82,21 @@ class FrontBoard:
     # ---------------------------------------------------------------- scheduling
     # The main thread is free only when its run loop waits: CFRunLoop receives on a port set.
     # A wait on a single port is a synchronous call (an XPC reply) and must not be borrowed.
+    def launch_orientation(self):
+        """The orientation the scene starts in, as SpringBoard picks it: Info.plist's
+        UIInterfaceOrientation, else the first supported one when portrait is not supported.
+        Landscape right is preferred among the two landscapes, as the touch mapping assumes."""
+        values = {'UIInterfaceOrientationPortrait': 1, 'UIInterfaceOrientationPortraitUpsideDown': 2,
+                  'UIInterfaceOrientationLandscapeRight': 3, 'UIInterfaceOrientationLandscapeLeft': 4}
+        info = getattr(self.emu, 'info', {}) or {}
+        o = values.get(str(info.get('UIInterfaceOrientation', '')))
+        if o:
+            return o
+        supported = [values[v] for v in info.get('UISupportedInterfaceOrientations') or [] if v in values]
+        if not supported or 1 in supported:
+            return 1
+        return 3 if 3 in supported else supported[0]
+
     def main_waiting(self):
         main = self.emu.sched.threads[0]
         if main.dead or main.ready is None or not main.why.startswith('mach_msg receive on '):
@@ -162,7 +177,7 @@ class FrontBoard:
         settings = yield from msg((yield from msg((yield from cls('UIMutableApplicationSceneSettings')), 'alloc')), 'init')
         # setFrame: takes a CGRect by value: x, y in r2, r3 and width, height on the stack
         yield from msg(settings, 'setFrame:', fbits(0.0), fbits(0.0), fbits(float(pw)), fbits(float(ph)))
-        yield from msg(settings, 'setInterfaceOrientation:', 1)
+        yield from msg(settings, 'setInterfaceOrientation:', self.launch_orientation())
         yield from msg(settings, 'setLevel:', fbits(1.0))
         yield from msg(settings, 'setBackgrounded:', 0)
         ca = yield from msg((yield from cls('CADisplay')), 'mainDisplay')

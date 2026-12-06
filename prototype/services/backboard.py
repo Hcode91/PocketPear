@@ -103,10 +103,12 @@ class Touches:
             t, _, where = item.partition(':')
             t = float(t)
             a, _, b = where.partition('>')
-            x, y = self.to_screen(*map(float, a.split(',')))
+            # kept as written; turned into screen points when sent (to_screen needs the app's
+            # orientation, known only once it runs)
+            x, y = map(float, a.split(','))
             self.scripted.append((t, 'down', x, y))
             if b:
-                x2, y2 = self.to_screen(*map(float, b.split(',')))
+                x2, y2 = map(float, b.split(','))
                 for i in range(1, 11):
                     f = i / 10
                     self.scripted.append((t + 0.02 * i, 'move', x + (x2 - x) * f, y + (y2 - y) * f))
@@ -179,7 +181,9 @@ class Touches:
         if w < h:                                     # a portrait game
             return x / scale, y / scale
         lx, ly = x / scale, y / scale                 # landscape points
-        if space == 'frame-left' or self.space == 'frame-left':
+        # landscape left: asked for, or the app's own interface orientation (the status bar's)
+        ui = getattr(self.k.emu, 'ui', None)
+        if space == 'frame-left' or self.space == 'frame-left' or getattr(ui, 'orientation', 1) == 4:
             return ly, w / scale - lx
         return h / scale - ly, lx
 
@@ -202,6 +206,7 @@ class Touches:
             return
         while self.scripted and self.scripted[0][0] <= now:
             t, kind, x, y = self.scripted.pop(0)
+            x, y = self.to_screen(x, y)
             self.update({-1: (kind, x, y)}, at=t)
         port = self.k.launcher.port
         while self.events and self.events[0][0] <= now:
@@ -228,6 +233,7 @@ class Touches:
             return
         while self.scripted and self.scripted[0][0] <= now:
             t, kind, x, y = self.scripted.pop(0)
+            x, y = self.to_screen(x, y)
             self.update({-1: (kind, x, y)}, at=t)
         while self.events and self.events[0][0] <= now:
             _, _, kind, paths = self.events.pop(0)
