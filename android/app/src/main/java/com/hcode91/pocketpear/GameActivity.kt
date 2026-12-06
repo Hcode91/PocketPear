@@ -27,8 +27,10 @@ import java.util.concurrent.Executors
  * Runs one game. The emulator runs on its own thread in this activity's own process (":game"),
  * hands each presented frame over as RGBA bytes, and takes touches in the frame's pixels.
  */
-class GameActivity : Activity() {
+class GameActivity : Activity(), android.hardware.SensorEventListener {
     private val ui = Handler(Looper.getMainLooper())
+    private var sensors: android.hardware.SensorManager? = null
+    @Volatile private var tiltBusy = false
     private val touches = Executors.newSingleThreadExecutor()
     private lateinit var image: ImageView
     private lateinit var log: TextView
@@ -434,13 +436,33 @@ class GameActivity : Activity() {
     override fun onPause() {
         super.onPause()
         player?.let { if (it.isPlaying) { it.pause(); pausedByActivity = true } }
+        sensors?.unregisterListener(this)
     }
 
     override fun onResume() {
         super.onResume()
         if (pausedByActivity) player?.let { try { it.start() } catch (_: Exception) {} }
         pausedByActivity = false
+        // the phone's accelerometer stands in for the iPhone's (games that steer by tilting)
+        val manager = getSystemService(SENSOR_SERVICE) as? android.hardware.SensorManager
+        manager?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let {
+            manager.registerListener(this, it, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+            sensors = manager
+        }
     }
+
+    override fun onSensorChanged(event: android.hardware.SensorEvent) {
+        if (tiltBusy || !::py.isInitialized) return     // drop readings while one is still being handed over
+        val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
+        @Suppress("DEPRECATION") val rotation = windowManager.defaultDisplay.rotation
+        tiltBusy = true
+        touches.execute {
+            try { py.callAttr("tilt", x, y, z, rotation) } catch (_: Throwable) {}
+            tiltBusy = false
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: android.hardware.Sensor, accuracy: Int) {}
 
     override fun onDestroy() {
         releasePlayer()

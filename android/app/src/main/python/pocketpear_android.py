@@ -411,6 +411,23 @@ def touches(ids, xs, ys, lifted):
         e.kernel.touches.inject_all(list(ids), list(xs), list(ys), int(lifted))
 
 
+def tilt(ax, ay, az, rotation):
+    """The phone's accelerometer (m/s^2, its own axes) and its screen rotation (0-3, Surface.ROTATION_*),
+    as the iPhone's accelerometer would read it held the way the game's picture is shown."""
+    e = _emu
+    if e is None or getattr(e, 'accel', None) is None:
+        return
+    g = 9.80665
+    # to the axes of the screen as the player sees it (x right, y up)
+    rotation = int(rotation) & 3
+    sx, sy = [(ax, ay), (-ay, ax), (-ax, -ay), (ay, -ax)][rotation]
+    # to the iPhone's axes, for the game's interface orientation (the picture is shown upright)
+    o = getattr(getattr(e, 'ui', None), 'orientation', 1)
+    x, y = {1: (sx, sy), 2: (-sx, -sy), 3: (sy, -sx), 4: (-sy, sx)}.get(o, (sx, sy))
+    # Android reads +g out of the screen lying face up; iOS reads -1 there
+    e.accel.set(-x / g, -y / g, -az / g)
+
+
 def note(line):
     """A line from the app's side (the movie player) for the run log."""
     print(line)
