@@ -208,7 +208,8 @@ class Emulator:
     def cstr(self, a, limit=4096):
         out = bytearray()
         while len(out) < limit:
-            chunk = self.read(a + len(out), 64)
+            at = a + len(out)
+            chunk = self.read(at, min(64, 0x1000 - (at & 0xfff)))   # never past the page: the next may be unmapped
             i = chunk.find(b'\0')
             if i >= 0:
                 out += chunk[:i]; break

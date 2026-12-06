@@ -171,7 +171,17 @@ class Compositor:
         drawn = 0
         if app:
             self.orientation = yield from self.send(app, 'statusBarOrientation')
-            gl_layers = list(getattr(self.emu.gles, 'drawable_layers', ()))
+            gles = self.emu.gles
+            gl_layers = []
+            for layer in list(getattr(gles, 'drawable_layers', ())):
+                slot = getattr(gles, 'layer_weak', {}).get(layer)
+                if slot and '_objc_loadWeakRetained' in self.fn:
+                    alive, _ = yield (self.fn['_objc_loadWeakRetained'], [slot])
+                    if not alive:              # the game freed it
+                        gles.drawable_layers.discard(layer)
+                        continue
+                    yield (self.fn['_objc_release'], [alive])
+                gl_layers.append(layer)
             saved = []
             for layer in gl_layers:
                 old = yield from self.send(layer, 'backgroundColor')

@@ -190,6 +190,7 @@ class GLES:
         self.calls = None
         self.fn = {}
         self.drawable_layers = set() # CAEAGLLayers given renderbuffer storage (uicompose keys them out)
+        self.layer_weak = {}         # layer -> guest slot holding a weak reference to it
         self.last_present = 0.0      # wall time of the last presented GL frame
         w, h = getattr(emu, 'screen_points', (320, 568))
         s = getattr(emu, 'screen_scale', 2)
@@ -538,6 +539,14 @@ class GLES:
                 if bw >= 1 and bh >= 1 and (bw > bh) != (size[0] > size[1]):
                     print(f'[gles] layer {layer:#x} is {bw:g}x{bh:g} points; the renderbuffer follows it')
                     size[0], size[1] = int(round(bw)), int(round(bh))
+            # a weak reference, so the UI compositor can tell when the game has freed the layer
+            # (Marble Blast replaces its first GL view): messaging a freed layer crashes
+            init_weak = self.emu.syms.fn.get('_objc_initWeak')
+            if layer and init_weak and layer not in self.layer_weak and len(self.layer_weak) < 900:
+                slot = self._rect_buf + 64 + 4 * len(self.layer_weak)
+                self.emu.write(slot, bytes(4))
+                yield (init_weak, [slot, layer])
+                self.layer_weak[layer] = slot
             self.on_own_context(store)()
             return 1
         if self.calls is not None:
