@@ -123,6 +123,8 @@ class Kernel:
         self.semaphores = {}
         import kqueue
         kqueue.install(Kernel)
+        import kqworkq
+        kqworkq.install(Kernel)
         from bootstrap import Bootstrap
         self.bootstrap = Bootstrap(self)
         from services.backboard import Launcher
@@ -359,6 +361,10 @@ class Kernel:
     def sys_disable_threadsignal(self): self.ret(0)
     def sys_bsdthread_register(self):
         self.thread_start, self.wq_start, self.pthsize = self.args(3)
+        if self.emu.ios >= 10:          # iOS 10's libpthread asks which features the kernel has
+            import kqworkq
+            self.ret(kqworkq.PTHREAD_FEATURES_IOS10)
+            return
         self.ret(0)
 
     def start_thread(self, name, pc, regs, sp):
@@ -602,6 +608,14 @@ class Kernel:
         elif op == 8:                     # WQOPS_THREAD_SETCONC
             self.ret(0)
         elif op == 0x10:                  # WQOPS_QUEUE_NEWSPISUPP: yes, libdispatch requires it
+            self.ret(0)
+        elif op == 0x40:                  # WQOPS_THREAD_KEVENT_RETURN (iOS 10): see kqworkq.py
+            self.kevent_return(item, affinity)
+        elif op == 0x80:                  # WQOPS_SET_EVENT_MANAGER_PRIORITY (iOS 10)
+            self.ret(0)
+        elif op == 0x20 and self.emu.ios >= 10:   # REQTHREADS: prio is a pthread_priority_t
+            for _ in range(max(1, affinity)):
+                self.wq_thread(0, 0x40000 | 0x15 | (0x10000 if prio & 0x80000000 else 0))
             self.ret(0)
         elif op == 0x20:                  # WQOPS_QUEUE_REQTHREADS: affinity = how many, prio = priority | overcommit
             self.reqthreads = getattr(self, 'reqthreads', 0) + 1
