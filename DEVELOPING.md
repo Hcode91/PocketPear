@@ -94,6 +94,10 @@ its run loop is idle, for work that happens "between events".
 
 ## Rules for contributions
 
+- Push untested work to `dev`. Every push builds a test APK (download it from the run's page under
+  *Actions*); releases are made only from `main`, so merge `dev` into `main` once a change has been
+  tried on a phone.
+
 - Never commit firmware, Apple code, games or anything taken from them. Everything Apple-made is
   read from the user's own firmware at run time.
 - Keep the comments up to date: each file starts with what it does and why, and longer
