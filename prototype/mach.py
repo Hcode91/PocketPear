@@ -67,7 +67,8 @@ class MachMsg:
         token = TOKEN_LAUNCHD if dest == 'bootstrap' else TOKEN_KERNEL
         if isinstance(out, bytearray):     # pre-built complex reply body (after the header)
             if option & MACH_RCV_MSG:
-                header = struct.pack('<6I', 0x80000000 | 0x12, 24 + len(out), 0, local, 0, mid + 100)
+                rid = 0x20000000 if mid == 0x10000000 else mid + 100     # XPC pipe replies
+                header = struct.pack('<6I', 0x80000000 | 0x12, 24 + len(out), 0, local, 0, rid)
                 self.emu.write(msg_p, header + bytes(out) + trailer(option, token=token))
             return KERN_SUCCESS
         if out is None:
@@ -89,7 +90,9 @@ class MachMsg:
             self.emu.write(msg_p, header + reply + trailer(option, token=token))
         else:
             # complex: header, body count, port descriptors, NDR, trailing data
-            desc = b''.join(struct.pack('<I', p) + struct.pack('<I', 0) + struct.pack('<HBB', 0, 0x11, 0) for p in ports)
+            # a port is a name (a send right) or (name, disposition as received)
+            desc = b''.join(struct.pack('<IIHBB', *((p[0], 0, 0, p[1], 0) if isinstance(p, tuple) else (p, 0, 0, 0x11, 0)))
+                            for p in ports)
             reply = struct.pack('<I', len(ports)) + desc + (NDR + trailing if trailing else b'')
             header = struct.pack('<6I', 0x80000012, 24 + len(reply), 0, local, 0, mid + 100)
             self.emu.write(msg_p, header + reply + trailer(option, token=token))
@@ -296,5 +299,7 @@ class MachMsg:
         else:
             t = 0x10000                                        # send
         return struct.pack('<iI', KERN_SUCCESS, t)
-    def mig_mach_port_request_notification(self, body, port): return ([0], b'')
+    # mach_port_request_notification: no notification is ever sent; the previous request (none)
+    # comes back as a send-once right, which is what MIG checks for.
+    def mig_mach_port_request_notification(self, body, port): return ([(0, 18)], b'')
     def mig_mach_port_set_attributes(self, body, port): return struct.pack('<i', KERN_SUCCESS)

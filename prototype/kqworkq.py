@@ -32,9 +32,12 @@ QOS_CLASS_DEFAULT = 0x15
 
 # bsdthread_register's answer on iOS 10: dispatch functions, fine priorities, bsdthread_ctl,
 # setself, the maintenance QoS and the kevent work queue.
-PTHREAD_FEATURES_IOS10 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x40
+PTHREAD_FEATURES_IOS10 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x40 | 0x40000000   # ... | QOS_DEFAULT
+# Without QOS_DEFAULT libpthread's qos encode answers 0 for every class, so libdispatch's
+# priority table comes out empty and dispatch_get_global_queue returns NULL.
 
 MAX_EVENTS = 16
+KEVENT_DATA_SIZE = 0x8000
 
 
 def read_changes(k, changes, n):
@@ -71,7 +74,12 @@ def install(Kernel):
 
     # kevent_qos(fd, changelist, nchanges, eventlist, nevents, data_out, data_available, flags)
     def sys_kevent_qos(self):
-        fd, changes, nchanges, events, nevents, data_out, data_avail, flags = self.args(8)
+        fd, changes, nchanges, events, nevents, data_out, data_avail = self.args(7)
+        # the stub passes seven arguments in registers; the kernel reads the eighth (flags) from
+        # the caller's stack, above the four registers the stub pushed
+        flags = self.emu.r32(self.uc.reg_read(UC_ARM_REG_SP) + 16 + 12)
+        if self.emu.trace_sys:
+            print(f'[kq] kevent_qos fd={fd:#x} nchanges={nchanges} nevents={nevents} flags={flags:#x}')
         if flags & KEVENT_FLAG_WORKQ or fd == 0xffffffff:
             kq = self.workq_kq()
         else:
@@ -83,11 +91,19 @@ def install(Kernel):
         if kq is getattr(self, '_workq_kq', None):
             self.kevent_worker()           # there is (now) something to wait for
         out = errors[:nevents]
-        if not out and nevents:
-            out = kq.collect(nevents)
+        area = [data_out, self.emu.r32(data_avail)] if data_out and data_avail else None
+        def gather():
+            evs = kq.collect(nevents, area)
+            if area is not None:
+                self.emu.w32(data_avail, area[1])
+            return evs
+        # Events of the work queue kqueue go to its event thread, never back to the caller,
+        # which only gets errors (and receipts) for its changes.
+        if not out and nevents and not (kq is getattr(self, '_workq_kq', None)):
+            out = gather()
         if not out and nevents and not flags & (KEVENT_FLAG_IMMEDIATE | KEVENT_FLAG_WORKQ):
             def complete(timed_out):
-                evs = kq.collect(nevents)
+                evs = gather()
                 for i, ev in enumerate(evs):
                     self.emu.write(events + i * KEVENT_QOS_SIZE, pack_event(ev))
                 self.ret(len(evs))
@@ -117,19 +133,27 @@ def install(Kernel):
         t.why = 'workq kevent wait'
         t.deadline = kq.next_deadline()
         def complete(timed_out):
-            evs = kq.collect(MAX_EVENTS)
+            data_out = self.kevent_data_area(t)
+            evs = kq.collect(MAX_EVENTS, data_out)
             if not evs:                     # a timer came due without firing: wait again
                 self.emu.sched.block('workq kevent wait', kq.ready_any, complete, kq.next_deadline())
                 return
-            self.kevent_start(t, evs)
+            self.kevent_start(t, evs, data_out[0])
         t.complete = complete
 
     # Starts the event thread (its registers already restored by the scheduler) at
     # _start_wqthread with evs on its stack, below its pthread_t.
-    def kevent_start(self, t, evs):
+    # Where the kernel puts messages it receives for the event thread's machport events: like
+    # XNU, a 32 KB area at the top of the thread's stack, with the event list below it.
+    def kevent_data_area(self, t):
+        top = t.wq_stack + self.WQ_GUARD + self.WQ_STACK - 0x200
+        return [top - KEVENT_DATA_SIZE, KEVENT_DATA_SIZE]
+
+    def kevent_start(self, t, evs, below=None):
         base = t.wq_stack
         self_p = base + self.WQ_GUARD + self.WQ_STACK
-        lst = (self_p - 0x200 - len(evs) * KEVENT_QOS_SIZE) & ~0xf
+        top = self_p - 0x200 - KEVENT_DATA_SIZE
+        lst = (top - len(evs) * KEVENT_QOS_SIZE) & ~0xf
         for i, ev in enumerate(evs):
             self.emu.write(lst + i * KEVENT_QOS_SIZE, pack_event(ev))
         flags = WQ_FLAG_THREAD_NEWSPI | WQ_FLAG_THREAD_KEVENT | QOS_CLASS_DEFAULT
@@ -163,4 +187,5 @@ def install(Kernel):
     Kernel.kevent_worker = kevent_worker
     Kernel.kevent_wait = kevent_wait
     Kernel.kevent_start = kevent_start
+    Kernel.kevent_data_area = kevent_data_area
     Kernel.kevent_return = kevent_return

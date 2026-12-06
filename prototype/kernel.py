@@ -98,6 +98,17 @@ MACH_NAMES_10.update({15: 'mach_vm_map', 25: 'mach_port_destruct', 35: 'semaphor
 # sys_<name> (names from bsdnums.json) and Mach traps trap_<name>; Mach messages to kernel ports go
 # on to mach.py. A call is answered with ret (the carry flag set means an errno) or, for Mach,
 # mret.
+# The QoS class of a pthread_priority_t (iOS 8+): its QoS byte has one bit set, the class's
+# index. A work queue thread must start with the class asked for: libdispatch counts a request
+# as answered only when a thread of that class arrives, and asks again only after that.
+def qos_of_priority(pp):
+    bits = (pp >> 8) & 0xff
+    if not bits:
+        return 0x15
+    i = (bits & -bits).bit_length()
+    return {1: 0x05, 2: 0x09, 3: 0x11, 4: 0x15, 5: 0x19, 6: 0x21}.get(i, 0x15)
+
+
 class Kernel:
     def __init__(self, emu):
         self.svc_targets = {}      # svc address (| 1 in Thumb) -> Python function, or None
@@ -135,7 +146,11 @@ class Kernel:
         self.mach = MachMsg(self)
 
     def new_port(self, kind):
-        return self.pr.new(kind)
+        p = self.pr.new(kind)
+        if os.environ.get('PP_PORTBT') and int(os.environ['PP_PORTBT'], 16) == p:
+            print(f'[port] {p:#x} made ({kind})')
+            self.emu.backtrace(14)
+        return p
 
     @property
     def cur(self):
@@ -456,6 +471,10 @@ class Kernel:
     # ---- iOS 10 additions ----
 
     # getentropy (iOS 10): random bytes, from the same stream /dev/random gives.
+    # bsdthread_ctl: QoS changes and overrides for a thread; nothing to schedule differently here.
+    def sys_bsdthread_ctl(self):
+        self.ret(0)
+
     def sys_getentropy(self):
         buf, size = self.args(2)
         import emu as _emu
@@ -510,7 +529,11 @@ class Kernel:
         self.emu.w32(name_p, name)
         self.mret(0)
 
-    def trap_mach_port_destruct(self): self.mret(0)
+    # mach_port_destruct(task, name, srdelta, guard): destroys the receive right.
+    def trap_mach_port_destruct(self):
+        task, name = self.args(2)
+        self.destroy_port(name)
+        self.mret(0)
     def trap_mach_port_guard(self): self.mret(0)
     def trap_mach_port_unguard(self): self.mret(0)
 
@@ -558,8 +581,10 @@ class Kernel:
             self_p = base + self.WQ_GUARD + self.WQ_STACK
             saved = self.uc.context_save()
             self.uc.context_restore(t.ctx)
-            for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4),
-                            (self_p, t.port, base + self.WQ_GUARD, item, flags | self.WQ_FLAG_THREAD_REUSE)):
+            # r5 is the number of kevents on iOS 10 (none for a plain worker): left over from the
+            # thread's last run, it made a reused worker drain events that were not there.
+            for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5),
+                            (self_p, t.port, base + self.WQ_GUARD, item, flags | self.WQ_FLAG_THREAD_REUSE, 0)):
                 self.uc.reg_write(r, v & 0xffffffff)
             self.uc.reg_write(UC_ARM_REG_SP, self_p - 16)
             self.uc.reg_write(UC_ARM_REG_LR, 0)
@@ -615,7 +640,9 @@ class Kernel:
             self.ret(0)
         elif op == 0x20 and self.emu.ios >= 10:   # REQTHREADS: prio is a pthread_priority_t
             for _ in range(max(1, affinity)):
-                self.wq_thread(0, 0x40000 | 0x15 | (0x10000 if prio & 0x80000000 else 0))
+                t = self.wq_thread(0, 0x40000 | qos_of_priority(prio) | (0x10000 if prio & 0x80000000 else 0))
+                if self.emu.trace_sys:
+                    print(f'[kernel] workq request {prio:#x} from t{self.cur.tid} -> worker t{t.tid}')
             self.ret(0)
         elif op == 0x20:                  # WQOPS_QUEUE_REQTHREADS: affinity = how many, prio = priority | overcommit
             self.reqthreads = getattr(self, 'reqthreads', 0) + 1
@@ -1411,7 +1438,11 @@ class Kernel:
         task = self.args(1)[0]
         addr = self.uc.reg_read(UC_ARM_REG_R2) | (self.uc.reg_read(UC_ARM_REG_R3) << 32)
         size = self.uc.reg_read(UC_ARM_REG_R4) | (self.uc.reg_read(UC_ARM_REG_R5) << 32)
-        self.emu.unmap(addr, size)
+        if size >> 32:
+            # iOS 10's stub loads only the low word of the size into r4; r5 is whatever was there.
+            size &= 0xffffffff
+        if size:
+            self.emu.unmap(addr, size)
         self.mret(0)
 
     def trap_mach_vm_protect(self): self.mret(0)
@@ -1423,7 +1454,22 @@ class Kernel:
         self.mret(0)
 
     def trap_mach_port_deallocate(self): self.mret(0)
-    def trap_mach_port_mod_refs(self): self.mret(0)
+    # mach_port_mod_refs: taking the receive right away destroys the port. A thread waiting to
+    # receive on it then wakes with MACH_RCV_PORT_DIED; libxpc does exactly this to a reply
+    # port to end a synchronous wait whose service could not be found.
+    def trap_mach_port_mod_refs(self):
+        task, name, right, delta = self.args(4)
+        if right == 1 and (delta & 0x80000000):
+            self.destroy_port(name)
+        self.mret(0)
+
+    def destroy_port(self, name):
+        p = self.pr.get(name)
+        if p is not None and p.kind == 'receive':
+            p.dead = True
+            for s in list(p.sets):
+                self.pr.extract_member(name, s)
+            del self.pr.by_name[name]
     def trap_mach_port_insert_right(self): self.mret(0)
     def trap_mach_port_destroy(self): self.mret(0)
     def trap_mach_port_move_member(self):
@@ -1591,6 +1637,11 @@ class Kernel:
                     self.mret(0)
                     return
             elif self.pr.can_queue(remote):
+                if os.environ.get('PP_IPC'):
+                    pp = self.pr.get(remote)
+                    print(f'[ipc] t{self.cur.tid} send id {self.emu.r32(msg + 20)} to {remote:#x} '
+                          f'({getattr(pp, "kind", "?")} {getattr(pp, "label", "")!r}) rcv {rcv_name:#x} hdr {self.emu.read(msg, 24).hex()}')
+                    if os.environ.get('PP_IPC') == 'bt': self.emu.backtrace(14)
                 self.pr.send(msg, send_size)
                 if self.emu.trace:
                     print(f'[ipc] thread {self.cur.tid} sent id {self.emu.r32(msg + 20)} to {remote:#x}')
@@ -1622,10 +1673,14 @@ class Kernel:
             # Wake for a message, the receive timeout, or the next armed timer among the ports.
             cands = [x for x in (end, self.pr.next_timer(rcv_name)) if x is not None]
             when = min(cands) if cands else None
-            self.emu.sched.block(f'mach_msg receive on {rcv_name:#x}', lambda: self.pr.pending(rcv_name) is not None,
+            self.emu.sched.block(f'mach_msg receive on {rcv_name:#x}',
+                                 lambda: self.pr.pending(rcv_name) is not None or self.pr.get(rcv_name) is None,
                                  complete, None if when is None else max(0.0, when - CLOCK.now()))
 
         def complete(timed_out):
+            if self.pr.get(rcv_name) is None:
+                self.mret(0x10004009)           # MACH_RCV_PORT_DIED
+                return
             ready = self.pr.pending(rcv_name)
             if ready is not None:
                 self.mret(self.pr.deliver(ready, msg, rcv_size, option))

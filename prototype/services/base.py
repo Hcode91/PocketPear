@@ -46,7 +46,7 @@ class MigServer:
         self.seen = {}
 
     # ------------------------------------------------------------ replies
-    def reply(self, req, data=b'', ports=(), ret=None, ool=()):
+    def reply(self, req, data=b'', ports=(), ret=None, ool=(), ool_first=False):
         """A MIG reply: header, [port and out-of-line descriptors], NDR, [return code], data.
         ool items are bytes; they are copied into the receiver's memory on delivery."""
         body = b''
@@ -55,11 +55,19 @@ class MigServer:
         if ports or ool:
             bits |= COMPLEX
             body += struct.pack('<I', len(ports) + len(ool))
-            for p, disp in ports:
-                body += struct.pack('<IIHBB', p, 0, 0, disp, 0)
-            for blob in ool:
-                self._pending_ool.append((24 + len(body), blob))
-                body += struct.pack('<IIBBBB', 0, len(blob), 1, 0, 0, 1)   # address, size, deallocate, copy, pad, type=OOL
+            def put_ports():
+                nonlocal body
+                for p, disp in ports:
+                    body += struct.pack('<IIHBB', p, 0, 0, disp, 0)
+            def put_ool():
+                nonlocal body
+                for blob in ool:
+                    self._pending_ool.append((24 + len(body), blob))
+                    body += struct.pack('<IIBBBB', 0, len(blob), 1, 0, 0, 1)   # address, size, deallocate, copy, pad, type=OOL
+            if ool_first:
+                put_ool(); put_ports()
+            else:
+                put_ports(); put_ool()
         body += NDR
         if ret is not None:
             body += struct.pack('<i', ret)

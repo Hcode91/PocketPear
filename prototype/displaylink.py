@@ -43,6 +43,11 @@ METHODS = {
     '-[CADisplayLink timestamp]': 'get_timestamp',
     '-[CADisplayLink duration]': 'get_duration',
     '-[CADisplayLink dealloc]': 'dealloc',
+    # iOS 10 (UIKit's event fetcher asks for these)
+    '-[CADisplayLink maximumRefreshRate]': 'get_max_rate',
+    '-[CADisplayLink targetTimestamp]': 'get_target_timestamp',
+    '-[CADisplayLink preferredFramesPerSecond]': 'preferred_fps',
+    '-[CADisplayLink setPreferredFramesPerSecond:]': 'set_preferred_fps',
 }
 
 
@@ -167,6 +172,25 @@ class DisplayLinks:
 
     def get_duration(self):
         self.ret_double(1 / REFRESH)
+
+    def get_max_rate(self):
+        self.ret_double(REFRESH)
+
+    def get_target_timestamp(self):
+        l = self.link()
+        self.ret_double((l.timestamp if l else 0.0) + (l.interval if l else 1) / REFRESH)
+
+    # preferredFramesPerSecond is frameInterval's iOS 10 form: 0 means the display's rate.
+    def preferred_fps(self):
+        l = self.link()
+        self.ret(int(REFRESH / (l.interval if l else 1)))
+
+    def set_preferred_fps(self):
+        l = self.link()
+        n = self.args(3)[2]
+        if l:
+            l.interval = max(1, round(REFRESH / n)) if n > 0 else 1
+        self.ret(0)
 
     # -------------------------------------------------------------------- ticking
     def active(self):

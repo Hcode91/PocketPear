@@ -199,8 +199,8 @@ class Emulator:
     def write(self, a, b):
         w = WATCH_ADDR
         if w is not None and a <= w + 7 and w < a + len(b):
-            print(f'[watch] host write {a:#x}+{len(b):#x} lr={self.syms.name(self.uc.reg_read(UC_ARM_REG_LR))} pc={self.syms.name(self.uc.reg_read(UC_ARM_REG_PC))}')
-            self.backtrace(10)
+            print(f'[watch] host write {a:#x}+{len(b):#x} lr={self.uc.reg_read(UC_ARM_REG_LR):#x} pc={self.uc.reg_read(UC_ARM_REG_PC):#x}')
+            if hasattr(self, "syms"): self.backtrace(10)
         self.uc.mem_write(a, bytes(b))
     def r32(self, a): return struct.unpack('<I', self.read(a, 4))[0]
     def w32(self, a, v): self.write(a, struct.pack('<I', v & 0xffffffff))
@@ -277,6 +277,10 @@ class Emulator:
             self.map(va + slide, vs)
             if fs:
                 self.write(va + slide, macho.data[fo:fo + fs])
+
+    # The displays, as iOS 10's render server describes them to QuartzCore (services/carender.py).
+    def display_plist(self):
+        return [{'kCADisplayName': 'LCD', 'kCADisplayDeviceName': 'primary', 'kCADisplayId': 1}]
 
     # Loads the app as the iOS kernel would: maps its executable and dyld, maps the dyld shared
     # cache (Apple's frameworks), installs the Python stand-ins for the frameworks that need a
@@ -660,6 +664,9 @@ class Emulator:
                 print('[emu] every thread is blocked for ever:')
                 for th in self.sched.threads:
                     print('     ', th)
+                    if th.ctx is not None and not th.dead:
+                        self.uc.context_restore(th.ctx)
+                        self.backtrace(12)
                 break
             self.sched.cur = t
             set_tid(t.tid)
@@ -757,6 +764,9 @@ class Emulator:
                 print('[emu] instruction limit reached')
                 for th in self.sched.threads:
                     print('     ', th)
+                    if th.ctx is not None and not th.dead:
+                        self.uc.context_restore(th.ctx)
+                        self.backtrace(12)
                 break
         print(f'[emu] ran {time.time() - t0:.1f}s, exit={self.kernel.exited}, threads={len(self.sched.threads)} live')
 
