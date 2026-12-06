@@ -41,10 +41,15 @@ class Symbols:
         n = 0
         for addr, size in sections:
             for i in range(size // 4):
-                cls = read32(addr + 4 * i)
+                try:
+                    cls = read32(addr + 4 * i)
+                except Exception:
+                    continue
                 for meta in (False, True):
-                    c = read32(cls) if meta else cls          # the metaclass is the class's isa
+                    # Naming is only for logs, so a class this firmware's cache doesn't hold (its
+                    # pointer leads outside the cache) is skipped rather than stopping the game.
                     try:
+                        c = read32(cls) if meta else cls      # the metaclass is the class's isa
                         ro = read32(c + 16) & ~3
                         name = read_cstr(read32(ro + 16))
                         mlist = read32(ro + 20)
