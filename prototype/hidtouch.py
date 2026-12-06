@@ -38,8 +38,9 @@ class HidTouches:
         self.calls = GuestCalls(self.emu, stubs)
         page = self.emu.find_free(0x1000)
         self.emu.map(page, 0x1000)
-        self.emu.write(page, b'UIApplication\0sharedApplication\0_enqueueHIDEvent:\0')
+        self.emu.write(page, b'UIApplication\0sharedApplication\0_enqueueHIDEvent:\0keyWindow\0_contextId\0')
         self.s_app, self.s_shared, self.s_enqueue = page, page + 14, page + 32
+        self.s_key, self.s_context = page + 50, page + 60
 
     def add(self, stamp, kind, paths):
         self.queue.append((stamp, kind, paths))
@@ -80,15 +81,26 @@ class HidTouches:
             if finger:
                 yield (f['_IOHIDEventAppendEvent'], [hand, finger])
                 yield (f['_CFRelease'], [finger])
-        contexts = getattr(self.emu.kernel, 'render_contexts', [])
-        context = contexts[-1] if contexts else 0
-        # BKSHIDEventSetDigitizerInfo(event, context, gesture possible, gesture change, display
-        # UUID, initial touch time (double), maximum force)
-        yield (f['_BKSHIDEventSetDigitizerInfo'], [hand, context, 0, 0, 0, 0, 0, fbits(0.0)])
         send = f['_objc_msgSend']
         cls, _ = yield (f['_objc_getClass'], [self.s_app])
         sel, _ = yield (f['_sel_registerName'], [self.s_shared])
         app, _ = yield (send, [cls, sel])
+        # the touch goes to the window whose render context it names: the key window's (the
+        # newest context can be a window that is hidden again, such as the keyboard's, and a
+        # touch for it reaches no window: Marble Blast's menu froze after its name entry)
+        context = 0
+        if app:
+            sel, _ = yield (f['_sel_registerName'], [self.s_key])
+            window, _ = yield (send, [app, sel])
+            if window:
+                sel, _ = yield (f['_sel_registerName'], [self.s_context])
+                context, _ = yield (send, [window, sel])
+        if not context:
+            contexts = getattr(self.emu.kernel, 'render_contexts', [])
+            context = contexts[-1] if contexts else 0
+        # BKSHIDEventSetDigitizerInfo(event, context, gesture possible, gesture change, display
+        # UUID, initial touch time (double), maximum force)
+        yield (f['_BKSHIDEventSetDigitizerInfo'], [hand, context, 0, 0, 0, 0, 0, fbits(0.0)])
         sel, _ = yield (f['_sel_registerName'], [self.s_enqueue])
         yield (send, [app, sel, hand])
         yield (f['_CFRelease'], [hand])
