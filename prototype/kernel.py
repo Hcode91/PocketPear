@@ -10,7 +10,7 @@ import stat as pystat
 import struct
 import time
 
-from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE
+from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, UcError, UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED
 from unicorn.arm_const import *
 
 CARRY = 1 << 29
@@ -267,10 +267,21 @@ class Kernel:
                 nm = self.bsd_names.get(n, '') if n > 0 else self.mach_names.get(-n, '')
                 err = ' ERR' if n > 0 and uc.reg_read(UC_ARM_REG_CPSR) & CARRY else ''
                 print(f'[sys] t{self.cur.tid} {n} {nm}{getattr(self, "_last", (0, []))[1]} -> {uc.reg_read(UC_ARM_REG_R0):#x}{err}')
+        except UcError as e:
+            if num <= 0 or e.errno not in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED):
+                raise
+            # A BSD call given a bad pointer (open(NULL) when a game's file is missing from its
+            # bundle): the real kernel answers EFAULT and the game carries on.
+            print(f'[kernel] call {self.bsd_names.get(num, num)} given a bad pointer: EFAULT')
+            self.ret(14, True)
         except Exception as e:
             import traceback
             traceback.print_exc()
             print(f'[kernel] host exception in call {num}: {e}')
+            try:
+                self.emu.backtrace()
+            except Exception:
+                pass
             self.exited = -1
             uc.emu_stop()
 

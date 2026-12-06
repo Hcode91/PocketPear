@@ -477,6 +477,15 @@ class Emulator:
                             self.accel.next_due(), self.textinput.next_due()) if d is not None]
         return min(ds) if ds else None
 
+    def launch_landscape(self):
+        """Whether the app starts in landscape (as frontboard.launch_orientation picks it)."""
+        info = getattr(self, 'info', {}) or {}
+        o = str(info.get('UIInterfaceOrientation', ''))
+        if o:
+            return 'Landscape' in o
+        supported = [str(v) for v in info.get('UISupportedInterfaceOrientations') or []]
+        return bool(supported) and not any(v.endswith('Portrait') for v in supported)
+
     def preset_screen(self):
         """GraphicsServices caches the main screen's pixel size, scale and orientation, filling
         them from MobileGestalt capabilities on first use. Fill the cache with an iPhone 5's
@@ -501,12 +510,24 @@ class Emulator:
             '-[UIScreen bounds]', '-[UIScreen _boundsInPixels]', '-[UIScreen _realDisplayBounds]',
             '-[UIScreen applicationFrame]', '-[UIScreen _applicationFrameForInterfaceOrientation:]')}
 
+        # From iOS 8, an app built with the iOS 8 SDK or later sees the screen in its interface
+        # orientation: a landscape game's [UIScreen mainScreen].bounds is 568x320. Older apps
+        # (and every app on iOS 6) still see it portrait and rotate for themselves.
+        w, h = self.screen_points
+        try:
+            sdk = int(str(self.info.get('DTSDKName', '')).replace('iphoneos', '').split('.')[0] or 0)
+        except ValueError:
+            sdk = 0
+        if self.ios >= 8 and sdk >= 8 and self.launch_landscape():
+            w, h = h, w
+            self.screen_rotated = True        # touches go in landscape points too (backboard.Touches)
+            print(f'[emu] screen bounds {w}x{h}: a landscape app built for iOS {sdk}')
+
         def fix(uc, address, size, data):
             # methods returning a CGRect take the result pointer in r0 and self in r1
             obj = uc.reg_read(UC_ARM_REG_R1 if address in rect_methods else UC_ARM_REG_R0)
             if obj:
-                self.write(obj + 8, struct.pack('<fffff', 0.0, 0.0, float(self.screen_points[0]),
-                                                float(self.screen_points[1]), float(self.screen_scale)))
+                self.write(obj + 8, struct.pack('<fffff', 0.0, 0.0, float(w), float(h), float(self.screen_scale)))
         # CAEAGLLayer's renderbuffer is its bounds times its contentsScale, which stays 1 unless
         # the app raises it (an app made before Retina never does).
         def on_scale(uc, address, size, data):

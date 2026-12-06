@@ -192,9 +192,10 @@ class MachMsg:
             a = self.emu.find_free(size + align)
             a = (a + align - 1) & ~(align - 1)
         else:
-            a = address
-            if not (flags & 0x4000) and not self.emu.is_free(a, size):   # not VM_FLAGS_OVERWRITE
-                return None
+            # Fixed: libobjc remaps over a page it allocated and freed itself, which may still be
+            # mapped here (freed memory is not always unmapped), so the range is taken over.
+            a = address & ~0xfff
+        src &= ~0xfff                           # libobjc passes a Thumb function address
         data = self.emu.read(src, size)
         self.emu.map(a, size)
         self.emu.write(a, data)
@@ -205,16 +206,12 @@ class MachMsg:
         # complex request: body count, source task port descriptor, NDR, then the arguments
         address, size, mask, flags, src, copy, inherit = struct.unpack_from('<7I', body, 24)
         a = self._remap(address, size, mask, flags, src)
-        if a is None:
-            return struct.pack('<i', 3)         # KERN_NO_SPACE
         return struct.pack('<iIii', KERN_SUCCESS, a, 7, 7)
 
     def mig_mach_vm_remap(self, body, port):
         address, size, mask = struct.unpack_from('<QQQ', body, 24)
         flags, src, copy, inherit = struct.unpack_from('<IQII', body, 48)
         a = self._remap(address, size, mask, flags, src)
-        if a is None:
-            return struct.pack('<i', 3)
         return struct.pack('<iQii', KERN_SUCCESS, a, 7, 7)
 
     # mach_ports_lookup: the task's registered ports, all null here.
