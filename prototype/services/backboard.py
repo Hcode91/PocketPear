@@ -103,10 +103,12 @@ class Touches:
             t, _, where = item.partition(':')
             t = float(t)
             a, _, b = where.partition('>')
-            x, y = self.to_screen(*map(float, a.split(',')))
+            # kept as written; turned into screen points when sent (to_screen needs the app's
+            # orientation, known only once it runs)
+            x, y = map(float, a.split(','))
             self.scripted.append((t, 'down', x, y))
             if b:
-                x2, y2 = self.to_screen(*map(float, b.split(',')))
+                x2, y2 = map(float, b.split(','))
                 for i in range(1, 11):
                     f = i / 10
                     self.scripted.append((t + 0.02 * i, 'move', x + (x2 - x) * f, y + (y2 - y) * f))
@@ -179,11 +181,16 @@ class Touches:
         if w < h:                                     # a portrait game
             return x / scale, y / scale
         lx, ly = x / scale, y / scale                 # landscape points
-        if space == 'frame-left' or self.space == 'frame-left':
+        # landscape left: asked for, or the app's own interface orientation (the status bar's)
+        ui = getattr(self.k.emu, 'ui', None)
+        if space == 'frame-left' or self.space == 'frame-left' or getattr(ui, 'orientation', 1) == 4:
             return ly, w / scale - lx
         return h / scale - ly, lx
 
     def next_due(self):
+        if self.k.emu.ios >= 10:            # IOHIDEvents (hidtouch.py), no launch event needed
+            ts = [e[0] for e in self.events[:1]] + [e[0] for e in self.scripted[:1]]
+            return min(ts) if ts else None
         if not self.k.launcher.sent or self.k.launcher.port is None:
             return None
         ts = [e[0] for e in self.events[:1]] + [e[0] for e in self.scripted[:1]]
@@ -192,10 +199,14 @@ class Touches:
     # Sends the touches that are due: from the PP_TOUCH script on desktop runs, or the live fingers
     # the phone app reported.
     def deliver(self, now):
+        if self.k.emu.ios >= 10:
+            self.deliver_hid(now)
+            return
         if not self.k.launcher.sent:
             return
         while self.scripted and self.scripted[0][0] <= now:
             t, kind, x, y = self.scripted.pop(0)
+            x, y = self.to_screen(x, y)
             self.update({-1: (kind, x, y)}, at=t)
         port = self.k.launcher.port
         while self.events and self.events[0][0] <= now:
@@ -214,6 +225,23 @@ class Touches:
             if kind != TOUCH_DRAGGED or new or any(not p[3] for p in paths) or os.environ.get('PP_TOUCH_TRACE'):
                 fingers = ' '.join(f'{s}:{"down" if d else "up"}({x:.0f},{y:.0f})' for s, x, y, d in paths)
                 print(f'[backboard] touch {("down", "drag", "", "", "up")[kind - 1]} t={now:.2f}s {fingers}')
+
+
+    def deliver_hid(self, now):
+        hid = getattr(self.k.emu, 'hidtouch', None)
+        if hid is None or hid.calls is None:
+            return
+        while self.scripted and self.scripted[0][0] <= now:
+            t, kind, x, y = self.scripted.pop(0)
+            x, y = self.to_screen(x, y)
+            self.update({-1: (kind, x, y)}, at=t)
+        while self.events and self.events[0][0] <= now:
+            _, _, kind, paths = self.events.pop(0)
+            name = {TOUCH_DOWN: 'down', TOUCH_DRAGGED: 'drag', TOUCH_UP: 'up'}[kind]
+            hid.add(int(now * 24e6), name, paths)
+            if kind != TOUCH_DRAGGED or os.environ.get('PP_TOUCH_TRACE'):
+                fingers = ' '.join(f'{s}:{"down" if d else "up"}({x:.0f},{y:.0f})' for s, x, y, d in paths)
+                print(f'[hid] touch {name} t={now:.2f}s {fingers}')
 
 
 from services.base import MigServer

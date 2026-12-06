@@ -48,10 +48,7 @@ class Keychain:
 
     # ------------------------------------------------------------------ setup
     def install(self, stubs):
-        fn = {}
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            if ' (' in n:
-                fn.setdefault(n.split(' (')[0], a)
+        fn = self.emu.syms.fn
         need = ['_CFGetTypeID', '_CFStringGetTypeID', '_CFDataGetTypeID', '_CFNumberGetTypeID',
                 '_CFBooleanGetTypeID', '_CFDictionaryGetCount', '_CFDictionaryGetKeysAndValues',
                 '_CFStringGetLength', '_CFStringGetMaximumSizeForEncoding', '_CFStringGetCString',
@@ -77,10 +74,7 @@ class Keychain:
             print(f'[keychain] {made} keychain functions replaced (kept in the app\'s data folder)')
 
     def emu_name(self, name):
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            if n == name:
-                return a
-        return None
+        return self.emu.syms.get(name)
 
     # ------------------------------------------------------------------ storage
     def path(self):

@@ -27,8 +27,12 @@ import java.util.concurrent.Executors
  * Runs one game. The emulator runs on its own thread in this activity's own process (":game"),
  * hands each presented frame over as RGBA bytes, and takes touches in the frame's pixels.
  */
-class GameActivity : Activity() {
+class GameActivity : Activity(), android.hardware.SensorEventListener {
     private val ui = Handler(Looper.getMainLooper())
+    private var sensors: android.hardware.SensorManager? = null
+    private lateinit var keyInput: KeyInput
+    private var keyboardWanted = false
+    @Volatile private var tiltBusy = false
     private val touches = Executors.newSingleThreadExecutor()
     private lateinit var image: ImageView
     private lateinit var log: TextView
@@ -92,6 +96,14 @@ class GameActivity : Activity() {
             translationZ = 2f
         }
         root.addView(copyButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        // the phone's keyboard, for games that ask for text (the iPhone's isn't drawn)
+        keyInput = KeyInput(this,
+            onText = { t -> touches.execute { py.callAttr("type_text", t) } },
+            onBack = { n -> touches.execute { py.callAttr("backspace", n) } },
+            onEnter = { touches.execute { py.callAttr("enter") } })
+        root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
+        // the keyboard covers the bottom of the game instead of squeezing it
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         setContentView(root)
         val app = intent.getStringExtra("app")
         // a home screen shortcut can outlive its game
@@ -150,6 +162,9 @@ class GameActivity : Activity() {
 
         @Suppress("unused")
         fun onExit() { ui.post { stopped() } }
+
+        @Suppress("unused")
+        fun onKeyboard(show: Boolean) { ui.post { keyboardWanted = show; keyInput.show(show) } }
     }
 
     /**
@@ -402,6 +417,8 @@ class GameActivity : Activity() {
         val xs = FloatArray(n) { ((e.getX(it) - ox) / s).coerceIn(0f, frameW - 1f) }
         val ys = FloatArray(n) { ((e.getY(it) - oy) / s).coerceIn(0f, frameH - 1f) }
         touches.execute { py.callAttr("touches", ids, xs, ys, lifted) }
+        // a tap while the game still edits text brings back a keyboard the player put away
+        if (keyboardWanted && e.actionMasked == MotionEvent.ACTION_UP) keyInput.show(true)
     }
 
     companion object {
@@ -434,13 +451,33 @@ class GameActivity : Activity() {
     override fun onPause() {
         super.onPause()
         player?.let { if (it.isPlaying) { it.pause(); pausedByActivity = true } }
+        sensors?.unregisterListener(this)
     }
 
     override fun onResume() {
         super.onResume()
         if (pausedByActivity) player?.let { try { it.start() } catch (_: Exception) {} }
         pausedByActivity = false
+        // the phone's accelerometer stands in for the iPhone's (games that steer by tilting)
+        val manager = getSystemService(SENSOR_SERVICE) as? android.hardware.SensorManager
+        manager?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let {
+            manager.registerListener(this, it, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+            sensors = manager
+        }
     }
+
+    override fun onSensorChanged(event: android.hardware.SensorEvent) {
+        if (tiltBusy || !::py.isInitialized) return     // drop readings while one is still being handed over
+        val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
+        @Suppress("DEPRECATION") val rotation = windowManager.defaultDisplay.rotation
+        tiltBusy = true
+        touches.execute {
+            try { py.callAttr("tilt", x, y, z, rotation) } catch (_: Throwable) {}
+            tiltBusy = false
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: android.hardware.Sensor, accuracy: Int) {}
 
     override fun onDestroy() {
         releasePlayer()

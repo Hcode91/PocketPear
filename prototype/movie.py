@@ -115,9 +115,7 @@ class Movies:
     # Replaces each controller method in METHODS with the Python one named there, and the view
     # controller's methods likewise.
     def install(self, stubs):
-        names = {}
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            names.setdefault(n, a)
+        names = self.emu.syms
         self.names = names
         made = 0
         for sel, attr in METHODS.items():
@@ -131,7 +129,7 @@ class Movies:
         self.view_controllers = {}   # MPMoviePlayerViewController -> its MPMoviePlayerController
         vc = 0
         import bisect
-        starts = sorted(set(self.emu.syms.addrs))
+        starts = self.emu.syms.addrs          # sorted; bisect_right skips equal addresses
         for sel, attr in VC_METHODS.items():
             a = names.get(f'-[MPMoviePlayerViewController {sel}] (MediaPlayer)')
             i = bisect.bisect_right(starts, a) if a is not None else 0
@@ -143,7 +141,7 @@ class Movies:
         if vc:
             print(f'[movie] MPMoviePlayerViewController: {vc} methods replaced')
         self.calls = InlineCalls(self.emu, stubs)
-        self.fn = {n.split(' (')[0]: a for n, a in names.items() if n.startswith('_') and ' (' in n}
+        self.fn = self.emu.syms.fn
         print(f'[movie] MPMoviePlayerController: {made} methods replaced; movies play on the host')
 
     # ------------------------------------------------------------ helpers

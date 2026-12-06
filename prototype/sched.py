@@ -125,6 +125,10 @@ class Scheduler:
         or the timeout (seconds) passes; complete(timed_out) then writes the return value."""
         t = self.cur
         t.ready, t.complete, t.why = ready, complete, why
+        # A wait of more than a year is a wait for ever (CFRunLoop arms its timer for the
+        # "distant future"); jumping the guest clock there would run it past 2038.
+        if timeout is not None and timeout > 365 * 86400:
+            timeout = None
         t.deadline = (CLOCK.now() + timeout) if timeout is not None else None
         self.emu.uc.emu_stop()
 
@@ -165,6 +169,10 @@ class Scheduler:
                 return None, 'external'
             if not deadlines:
                 return None, None
+            if os.environ.get('PP_LONGWAIT') and min(deadlines) - now > 600:
+                for t in self.threads:
+                    if t.deadline == min(deadlines):
+                        print(f'[sched] clock jumps {min(deadlines) - now:.0f}s for thread {t.tid}: {t.why}')
             CLOCK.advance_to(min(deadlines))
 
     def wake_state(self, t, state):

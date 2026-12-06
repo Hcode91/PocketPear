@@ -81,17 +81,45 @@ MACH_NAMES = {3: 'mach_absolute_time', 10: 'mach_vm_allocate', 12: 'mach_vm_deal
               59: 'swtch_pri', 60: 'swtch', 61: 'thread_switch', 62: 'clock_sleep', 24: 'mach_port_construct?'}
 
 
+# iOS 10 (xnu 3789) keeps the iOS 6 numbers and adds more (bsdnums10.json, read from iOS 10.3.4's
+# libsystem_kernel stubs the same way); a few numbers changed meaning. Mach traps moved too
+# (pid_for_task 58 -> 46) and gained mach_vm_map.
+BSD_NAMES_10 = dict(BSD_NAMES)
+# (the stub names lose their leading underscores: __semwait_signal is read as semwait_signal,
+# so the iOS 6 spelling is kept where the two agree)
+BSD_NAMES_10.update({int(k): v for k, v in _json.loads(_data('bsdnums10.json')).items()
+                     if BSD_NAMES.get(int(k), '').lstrip('_') != v.lstrip('_')})
+MACH_NAMES_10 = {k: v for k, v in MACH_NAMES.items() if k != 58}
+MACH_NAMES_10.update({15: 'mach_vm_map', 25: 'mach_port_destruct', 35: 'semaphore_signal_thread',
+                      41: 'mach_port_guard', 42: 'mach_port_unguard', 46: 'pid_for_task',
+                      95: 'mk_timer_arm_leeway', 24: 'mach_port_construct',
+                      70: 'host_create_mach_voucher', 72: 'mach_voucher_extract_attr_recipe'})
+
 # The iPhone's kernel, imitated. A guest svc instruction lands in on_interrupt, which works out
 # whether it is a BSD system call (negative numbers are Mach traps) or the entry of a guest
 # function replaced by Python (hle.Stubs), and calls the method for it. BSD calls are methods named
 # sys_<name> (names from bsdnums.json) and Mach traps trap_<name>; Mach messages to kernel ports go
 # on to mach.py. A call is answered with ret (the carry flag set means an errno) or, for Mach,
 # mret.
+# The QoS class of a pthread_priority_t (iOS 8+): its QoS byte has one bit set, the class's
+# index. A work queue thread must start with the class asked for: libdispatch counts a request
+# as answered only when a thread of that class arrives, and asks again only after that.
+def qos_of_priority(pp):
+    bits = (pp >> 8) & 0xff
+    if not bits:
+        return 0x15
+    i = (bits & -bits).bit_length()
+    return {1: 0x05, 2: 0x09, 3: 0x11, 4: 0x15, 5: 0x19, 6: 0x21}.get(i, 0x15)
+
+
 class Kernel:
     def __init__(self, emu):
         self.svc_targets = {}      # svc address (| 1 in Thumb) -> Python function, or None
         self.emu = emu
         self.uc = emu.uc
+        ios10 = getattr(emu, 'ios', 6) >= 10
+        self.bsd_names = BSD_NAMES_10 if ios10 else BSD_NAMES
+        self.mach_names = MACH_NAMES_10 if ios10 else MACH_NAMES
         self.fds = {0: None, 1: None, 2: None}
         self.cwd = '/'                   # an iOS app starts in /; chdir moves it
         self.exited = None
@@ -109,6 +137,8 @@ class Kernel:
         self.semaphores = {}
         import kqueue
         kqueue.install(Kernel)
+        import kqworkq
+        kqworkq.install(Kernel)
         from bootstrap import Bootstrap
         self.bootstrap = Bootstrap(self)
         from services.backboard import Launcher
@@ -119,7 +149,11 @@ class Kernel:
         self.mach = MachMsg(self)
 
     def new_port(self, kind):
-        return self.pr.new(kind)
+        p = self.pr.new(kind)
+        if os.environ.get('PP_PORTBT') and int(os.environ['PP_PORTBT'], 16) == p:
+            print(f'[port] {p:#x} made ({kind})')
+            self.emu.backtrace(14)
+        return p
 
     @property
     def cur(self):
@@ -208,7 +242,7 @@ class Kernel:
         if num != 116:                      # anything but gettimeofday ends a spin on the clock
             self.emu.sched.cur.clock_spin = 0
         if self.call_counts is not None:
-            self.call_counts[BSD_NAMES.get(num, num) if num > 0 else MACH_NAMES.get(-num, num)] += 1
+            self.call_counts[self.bsd_names.get(num, num) if num > 0 else self.mach_names.get(-num, num)] += 1
         if self.calls == TRACE_FROM:
             self.emu.trace_sys = True
         if self.calls % 512 == 0 and len(self.emu.sched.threads) > 1 and self.emu.sched.cur.ready is None:
@@ -230,7 +264,7 @@ class Kernel:
                     uc.emu_stop()
             if self.emu.trace_sys:
                 n = getattr(self, "_last", (num, []))[0]
-                nm = BSD_NAMES.get(n, '') if n > 0 else MACH_NAMES.get(-n, '')
+                nm = self.bsd_names.get(n, '') if n > 0 else self.mach_names.get(-n, '')
                 err = ' ERR' if n > 0 and uc.reg_read(UC_ARM_REG_CPSR) & CARRY else ''
                 print(f'[sys] t{self.cur.tid} {n} {nm}{getattr(self, "_last", (0, []))[1]} -> {uc.reg_read(UC_ARM_REG_R0):#x}{err}')
         except Exception as e:
@@ -300,7 +334,7 @@ class Kernel:
     # A BSD system call: run sys_<name> if there is one, otherwise log it once and return ENOSYS.
     # Each sys_ method reads its arguments with self.args(n) and answers with self.ret.
     def bsd(self, num):
-        name = BSD_NAMES.get(num, '?')
+        name = self.bsd_names.get(num, '?')
         h = getattr(self, 'sys_' + name.replace('?', ''), None)
         if h is None:
             self.unimpl('bsd', num, name)
@@ -345,6 +379,10 @@ class Kernel:
     def sys_disable_threadsignal(self): self.ret(0)
     def sys_bsdthread_register(self):
         self.thread_start, self.wq_start, self.pthsize = self.args(3)
+        if self.emu.ios >= 10:          # iOS 10's libpthread asks which features the kernel has
+            import kqworkq
+            self.ret(kqworkq.PTHREAD_FEATURES_IOS10)
+            return
         self.ret(0)
 
     def start_thread(self, name, pc, regs, sp):
@@ -433,6 +471,122 @@ class Kernel:
             return
         self.ret(0)
 
+    # ---- iOS 10 additions ----
+
+    # bsdthread_ctl: QoS changes and overrides for a thread; nothing to schedule differently here.
+    def sys_bsdthread_ctl(self):
+        self.ret(0)
+
+    # getentropy (iOS 10): random bytes, from the same stream /dev/random gives. Each call goes
+    # on through the stream: corecrypto checks that two reads differ.
+    def sys_getentropy(self):
+        buf, size = self.args(2)
+        import emu as _emu
+        pos = getattr(self, 'entropy_pos', 0)
+        with open(_emu._random_file(), 'rb') as f:
+            f.seek(pos)
+            data = f.read(size)
+            if len(data) < size:            # wrap round the (1 MB) stream
+                f.seek(0)
+                data += f.read(size - len(data))
+        self.entropy_pos = (pos + size) % (1 << 20)
+        self.emu.write(buf, data)
+        self.ret(0)
+
+    # ulock_wait / ulock_wake (iOS 10): os_unfair_lock and friends block on a word in memory.
+    # A waiter sleeps while the word still holds the value it saw, until a wake for that word.
+    def sys_ulock_wait(self):
+        op, addr, value, timeout_us = self.args(4)
+        if self.emu.r32(addr) != value:
+            self.ret(0); return
+        gens = self.__dict__.setdefault('ulock_gen', {})
+        gen = gens.get(addr, 0)
+        def ready():
+            return gens.get(addr, 0) != gen or self.emu.r32(addr) != value
+        def complete(timed_out):
+            if timed_out:
+                self.ret((-60) & 0xffffffff if op & 0x01000000 else 60, error=not op & 0x01000000)   # ETIMEDOUT
+            else:
+                self.ret(0)
+        self.emu.sched.block(f'ulock {addr:#x}', ready, complete, timeout_us / 1e6 if timeout_us else None)
+
+    def sys_ulock_wake(self):
+        op, addr = self.args(2)
+        gens = self.__dict__.setdefault('ulock_gen', {})
+        gens[addr] = gens.get(addr, 0) + 1
+        self.ret(0)
+
+    # sysctlbyname (iOS 10): the name is looked up and answered like sysctl.
+    def sys_sysctlbyname(self):
+        name_p, namelen, oldp, oldlenp, newp, newlen = self.args(6)
+        name = self.emu.read(name_p, namelen).split(b'\0')[0].decode('utf-8', 'replace')
+        mib = SYSCTL_MIBS.get(name)
+        val = self.sysctl_value(mib) if mib else None
+        if val is None:
+            self.ret(2, error=True); return       # ENOENT
+        if oldlenp:
+            if oldp:
+                n = min(len(val), self.emu.r32(oldlenp))
+                self.emu.write(oldp, val[:n])
+            self.emu.w32(oldlenp, len(val))
+        self.ret(0)
+
+    # mach_port_construct (iOS 10): a new receive right (with a send right if asked), its name
+    # written to *name. Options are (flags, mpl_qlimit, ...); context is 64-bit in r2:r3.
+    def trap_mach_port_construct(self):
+        task, opts_p, ctx_lo, ctx_hi, name_p = self.args(5)
+        flags = self.emu.r32(opts_p) if opts_p else 0
+        name = self.new_port('receive')
+        # the context (libxpc and libdispatch keep their connection object there) is read back
+        # with mach_port_get_context
+        self.pr.get(name).context = ctx_lo | (ctx_hi << 32)
+        self.emu.w32(name_p, name)
+        self.mret(0)
+
+    # mach_port_destruct(task, name, srdelta, guard): destroys the receive right.
+    def trap_mach_port_destruct(self):
+        task, name = self.args(2)
+        self.destroy_port(name)
+        self.mret(0)
+    # mach_port_guard(task, name, guard, strict): a port's guard is its context, which is how
+    # libdispatch finds the reply record of a reply port (mach_port_get_context).
+    def trap_mach_port_guard(self):
+        task, name, lo, hi = self.args(4)
+        p = self.pr.get(name)
+        if p is not None:
+            p.context = lo | (hi << 32)
+        self.mret(0)
+
+    def trap_mach_port_unguard(self):
+        task, name = self.args(2)
+        p = self.pr.get(name)
+        if p is not None:
+            p.context = 0
+        self.mret(0)
+
+    # host_create_mach_voucher_trap (iOS 10): vouchers carry activity and importance between
+    # processes; here there are none, so every voucher is an inert port.
+    def trap_host_create_mach_voucher(self):
+        host, recipes, size, voucher_p = self.args(4)
+        self.emu.w32(voucher_p, self.new_port('send'))
+        self.mret(0)
+
+    def trap_mach_voucher_extract_attr_recipe(self): self.mret(0x0f)   # KERN_INVALID_NAME-ish: no attributes
+
+    # _kernelrpc_mach_vm_map_trap (iOS 10): target, &address, size (r2:r3), mask (r4:r5), flags (r6).
+    def trap_mach_vm_map(self):
+        task, addr_p, size_lo, size_hi, mask_lo, mask_hi, flags = self.args(7)
+        size, mask = size_lo | (size_hi << 32), mask_lo | (mask_hi << 32)
+        a = self.emu.r32(addr_p)
+        if flags & 1 or not a:
+            align = max(4096, (mask + 1) if mask else 4096)
+            a = self.emu.find_free(size + align)
+            a = (a + align - 1) & ~(align - 1)
+        self.emu.map(a, size)
+        self.emu.write(a, bytes(((size + 0xfff) & ~0xfff)))
+        self.emu.write(addr_p, struct.pack('<Q', a))
+        self.mret(0)
+
     def sys_workq_open(self):
         self.ret(0)
 
@@ -454,8 +608,10 @@ class Kernel:
             self_p = base + self.WQ_GUARD + self.WQ_STACK
             saved = self.uc.context_save()
             self.uc.context_restore(t.ctx)
-            for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4),
-                            (self_p, t.port, base + self.WQ_GUARD, item, flags | self.WQ_FLAG_THREAD_REUSE)):
+            # r5 is the number of kevents on iOS 10 (none for a plain worker): left over from the
+            # thread's last run, it made a reused worker drain events that were not there.
+            for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5),
+                            (self_p, t.port, base + self.WQ_GUARD, item, flags | self.WQ_FLAG_THREAD_REUSE, 0)):
                 self.uc.reg_write(r, v & 0xffffffff)
             self.uc.reg_write(UC_ARM_REG_SP, self_p - 16)
             self.uc.reg_write(UC_ARM_REG_LR, 0)
@@ -504,6 +660,18 @@ class Kernel:
         elif op == 8:                     # WQOPS_THREAD_SETCONC
             self.ret(0)
         elif op == 0x10:                  # WQOPS_QUEUE_NEWSPISUPP: yes, libdispatch requires it
+            self.ret(0)
+        elif op == 0x40:                  # WQOPS_THREAD_KEVENT_RETURN (iOS 10): see kqworkq.py
+            self.kevent_return(item, affinity)
+        elif op == 0x80:                  # WQOPS_SET_EVENT_MANAGER_PRIORITY (iOS 10)
+            self.ret(0)
+        elif op == 0x20 and self.emu.ios >= 10:   # REQTHREADS: prio is a pthread_priority_t
+            if os.environ.get('PP_WQTRACE'):
+                print(f'[kernel] REQTHREADS {affinity} prio {prio:#x} from t{self.cur.tid}')
+            for _ in range(max(1, affinity)):
+                t = self.wq_thread(0, 0x40000 | qos_of_priority(prio) | (0x10000 if prio & 0x80000000 else 0))
+                if self.emu.trace_sys:
+                    print(f'[kernel] workq request {prio:#x} from t{self.cur.tid} -> worker t{t.tid}')
             self.ret(0)
         elif op == 0x20:                  # WQOPS_QUEUE_REQTHREADS: affinity = how many, prio = priority | overcommit
             self.reqthreads = getattr(self, 'reqthreads', 0) + 1
@@ -1102,7 +1270,11 @@ class Kernel:
             (1, 65): i32(0),
         }
         table[(1, 65)] = s('10B350')        # kern.osversion: the build
-        table[(1, 35)] = i32(0x2f000000)     # kern.usrstack
+        if self.emu.ios >= 10:              # iOS 10.3.4 (14G61) on xnu 3789
+            table[(1, 2)] = s('16.7.0')
+            table[(1, 4)] = s('Darwin Kernel Version 16.7.0')
+            table[(1, 65)] = s('14G61')
+        table[(1, 35)] = i32(self.emu.stack_top)     # kern.usrstack
         key = tuple(mib[:2])
         if key in table:
             return table[key]
@@ -1221,6 +1393,10 @@ class Kernel:
             b = b[:size]
             self.emu.write(buf, b)
             self.ret(len(b))
+        elif call == 2 and flavor == 17:         # PROC_PIDUNIQIDENTIFIERINFO (iOS 10's vouchers)
+            b = struct.pack('<16sQQQQQ', b'PocketPear-proc!', 1234, 1, 0, 0, 0)[:size]
+            self.emu.write(buf, b)
+            self.ret(len(b))
         elif call == 2 and flavor == 12:         # PROC_PIDWORKQUEUEINFO
             n = sum(1 for t in self.emu.sched.threads if t.name.startswith('workq') and not t.dead)
             b = struct.pack('<IIII', n, n, 0, 0)[:size]
@@ -1234,7 +1410,7 @@ class Kernel:
     # A Mach trap (negative svc numbers): runs trap_<name>, or logs it once and fails. Traps answer
     # with self.mret (a kern_return_t in r0).
     def mach_trap(self, num):
-        name = MACH_NAMES.get(num, '?')
+        name = self.mach_names.get(num, '?')
         h = getattr(self, 'trap_' + name.replace('?', ''), None)
         if h is None:
             self.unimpl('mach', -num, name)
@@ -1291,7 +1467,11 @@ class Kernel:
         task = self.args(1)[0]
         addr = self.uc.reg_read(UC_ARM_REG_R2) | (self.uc.reg_read(UC_ARM_REG_R3) << 32)
         size = self.uc.reg_read(UC_ARM_REG_R4) | (self.uc.reg_read(UC_ARM_REG_R5) << 32)
-        self.emu.unmap(addr, size)
+        if size >> 32:
+            # iOS 10's stub loads only the low word of the size into r4; r5 is whatever was there.
+            size &= 0xffffffff
+        if size:
+            self.emu.unmap(addr, size)
         self.mret(0)
 
     def trap_mach_vm_protect(self): self.mret(0)
@@ -1303,7 +1483,22 @@ class Kernel:
         self.mret(0)
 
     def trap_mach_port_deallocate(self): self.mret(0)
-    def trap_mach_port_mod_refs(self): self.mret(0)
+    # mach_port_mod_refs: taking the receive right away destroys the port. A thread waiting to
+    # receive on it then wakes with MACH_RCV_PORT_DIED; libxpc does exactly this to a reply
+    # port to end a synchronous wait whose service could not be found.
+    def trap_mach_port_mod_refs(self):
+        task, name, right, delta = self.args(4)
+        if right == 1 and (delta & 0x80000000):
+            self.destroy_port(name)
+        self.mret(0)
+
+    def destroy_port(self, name):
+        p = self.pr.get(name)
+        if p is not None and p.kind == 'receive':
+            p.dead = True
+            for s in list(p.sets):
+                self.pr.extract_member(name, s)
+            del self.pr.by_name[name]
     def trap_mach_port_insert_right(self): self.mret(0)
     def trap_mach_port_destroy(self): self.mret(0)
     def trap_mach_port_move_member(self):
@@ -1471,6 +1666,11 @@ class Kernel:
                     self.mret(0)
                     return
             elif self.pr.can_queue(remote):
+                if os.environ.get('PP_IPC'):
+                    pp = self.pr.get(remote)
+                    print(f'[ipc] t{self.cur.tid} send id {self.emu.r32(msg + 20)} to {remote:#x} '
+                          f'({getattr(pp, "kind", "?")} {getattr(pp, "label", "")!r}) rcv {rcv_name:#x} hdr {self.emu.read(msg, 24).hex()}')
+                    if os.environ.get('PP_IPC') == 'bt': self.emu.backtrace(14)
                 self.pr.send(msg, send_size)
                 if self.emu.trace:
                     print(f'[ipc] thread {self.cur.tid} sent id {self.emu.r32(msg + 20)} to {remote:#x}')
@@ -1502,10 +1702,14 @@ class Kernel:
             # Wake for a message, the receive timeout, or the next armed timer among the ports.
             cands = [x for x in (end, self.pr.next_timer(rcv_name)) if x is not None]
             when = min(cands) if cands else None
-            self.emu.sched.block(f'mach_msg receive on {rcv_name:#x}', lambda: self.pr.pending(rcv_name) is not None,
+            self.emu.sched.block(f'mach_msg receive on {rcv_name:#x}',
+                                 lambda: self.pr.pending(rcv_name) is not None or self.pr.get(rcv_name) is None,
                                  complete, None if when is None else max(0.0, when - CLOCK.now()))
 
         def complete(timed_out):
+            if self.pr.get(rcv_name) is None:
+                self.mret(0x10004009)           # MACH_RCV_PORT_DIED
+                return
             ready = self.pr.pending(rcv_name)
             if ready is not None:
                 self.mret(self.pr.deliver(ready, msg, rcv_size, option))

@@ -34,10 +34,8 @@ class Ios7:
     def install(self, stubs):
         if not wants_ios7(getattr(self.emu, 'info', {}) or {}):
             return
-        names = {}
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            names.setdefault(n, a)
-        self.fn = {n.split(' (')[0]: a for n, a in names.items() if ' (' in n}
+        names = self.emu.syms
+        self.fn = self.emu.syms.fn
         init = names.get('-[UILabel initWithFrame:] (UIKit)')
         need = ['_objc_getClass', '_sel_registerName', '_objc_msgSendSuper2', '_objc_msgSend']
         if init is None or any(n not in self.fn for n in need):

@@ -1,11 +1,15 @@
 """kqueue / kevent / kevent64 over the guest's ports, timers and user events."""
+import os
 import struct
 import time
 from sched import CLOCK
 
+MANAGER_QOS = 0x02000000      # _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG on a work queue note
+
 EVFILT_READ, EVFILT_WRITE, EVFILT_PROC, EVFILT_SIGNAL, EVFILT_TIMER, EVFILT_MACHPORT, EVFILT_USER, EVFILT_VM = -1, -2, -5, -6, -7, -8, -10, -12
 EV_ADD, EV_DELETE, EV_ENABLE, EV_DISABLE, EV_ONESHOT, EV_CLEAR, EV_RECEIPT, EV_DISPATCH = 1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80
 EV_ERROR, EV_EOF = 0x4000, 0x8000
+EV_UDATA_SPECIFIC, EV_VANISHED = 0x100, 0x200
 NOTE_TRIGGER, NOTE_FFCTRLMASK, NOTE_FFLAGSMASK = 0x01000000, 0xc0000000, 0x00ffffff
 NOTE_SECONDS, NOTE_USECONDS, NOTE_NSECONDS, NOTE_ABSOLUTE = 1, 2, 4, 8
 MACH_RCV_MSG = 2
@@ -29,8 +33,10 @@ class KQueue:
         self.notes = {}
 
     # ------------------------------------------------------------ registering
-    def change(self, ident, filt, flags, fflags, data, udata, ext):
-        key = (ident, filt)
+    def change(self, ident, filt, flags, fflags, data, udata, ext, qos=None):
+        # With EV_UDATA_SPECIFIC (iOS 10's libdispatch) a note is told apart by its udata too, so
+        # one port can carry several.
+        key = (ident, filt, udata) if flags & EV_UDATA_SPECIFIC else (ident, filt)
         kn = self.notes.get(key)
         if flags & EV_DELETE:
             self.notes.pop(key, None)
@@ -41,10 +47,15 @@ class KQueue:
             kn = self.notes[key] = Knote(ident, filt)
             # EV_ONESHOT, EV_CLEAR and EV_DISPATCH are fixed when the note is added; later
             # changes (a NOTE_TRIGGER, say) do not repeat them and must not remove them.
-            kn.flags = flags & (EV_ONESHOT | EV_CLEAR | EV_DISPATCH)
+            # (EV_VANISHED on a change asks to be told if the port dies; returned, it would say it
+            # has, so it is not kept.)
+            kn.flags = flags & (EV_ONESHOT | EV_CLEAR | EV_DISPATCH | EV_UDATA_SPECIFIC)
         kn.udata = udata
         kn.ext = list(ext)
-        if flags & EV_ENABLE or flags & EV_ADD:
+        if qos is not None and flags & EV_ADD:
+            kn.qos = qos             # a work queue note's QoS: the event manager's flag, or a class
+        # A change to an EV_DISPATCH2 (EV_DISPATCH | EV_UDATA_SPECIFIC) note re-arms it, as XNU does.
+        if flags & EV_ENABLE or flags & EV_ADD or (flags & 0x180 == 0x180 and not flags & EV_DISABLE):
             kn.enabled = True
         if flags & EV_DISABLE:
             kn.enabled = False
@@ -57,6 +68,8 @@ class KQueue:
             if fflags & NOTE_TRIGGER:
                 kn.triggered = True
         elif filt == EVFILT_TIMER:
+            if os.environ.get('PP_KQTIMER'):
+                print(f'[kq] timer ident {ident:#x} flags {flags:#x} fflags {fflags:#x} data {data:#x} now {CLOCK.now():.3f}')
             unit = 1e-3
             if fflags & NOTE_SECONDS: unit = 1
             elif fflags & NOTE_USECONDS: unit = 1e-6
@@ -112,24 +125,46 @@ class KQueue:
         ds = [kn.deadline for kn in self.notes.values() if kn.enabled and kn.filter == EVFILT_TIMER and kn.deadline is not None]
         return min(ds) if ds else None
 
-    def collect(self, nevents):
-        """Events ready now, consuming them as their flags say."""
+    def manager_ready(self):
+        now = CLOCK.now()
+        return any(getattr(kn, 'qos', 0) & MANAGER_QOS and self.check(kn, now) for kn in self.notes.values())
+
+    def collect(self, nevents, data_out=None, manager=None):
+        """Events ready now, consuming them as their flags say. data_out, [address, bytes left],
+        is where a direct-receive machport knote with no buffer of its own gets its message
+        (the kevent_qos data_out area, or a work queue event thread's stack area); it is advanced
+        past each message delivered."""
         out = []
         now = CLOCK.now()
         for key, kn in list(self.notes.items()):
             if len(out) >= nevents:
                 break
+            if manager is not None and bool(getattr(kn, 'qos', 0) & MANAGER_QOS) != manager:
+                continue
             r = self.check(kn, now)
             if not r:
                 continue
             fflags, data = r
             ext = list(kn.ext)
-            if kn.filter == EVFILT_MACHPORT and kn.fflags & MACH_RCV_MSG and kn.ext[1]:
+            if kn.filter == EVFILT_MACHPORT and kn.fflags & MACH_RCV_MSG and (kn.ext[1] or data_out):
                 p = self.k.pr.pending(kn.ident)
                 size = len(p.queue[0][0])
-                fflags = self.k.pr.deliver(p, kn.ext[0], kn.ext[1], kn.fflags)
-                ext = [kn.ext[0], size]
+                if kn.ext[1]:
+                    buf, room = kn.ext[0], kn.ext[1]
+                else:
+                    buf, room = data_out[0], data_out[1]
+                if size + 64 > room:
+                    # no room for it here: report it without receiving (MACH_RCV_TOO_LARGE)
+                    out.append((kn.ident, kn.filter, kn.flags, 0x10004004, size, kn.udata, [0, size]))
+                    continue
+                fflags = self.k.pr.deliver(p, buf, room, kn.fflags)
+                if self.k.emu.trace_sys:
+                    print(f'[kq] received into {buf:#x}: {self.k.emu.read(buf, min(size, 64)).hex()}')
+                ext = [buf, size]
                 data = size
+                if not kn.ext[1]:
+                    used = (size + 64 + 15) & ~15        # the message plus its trailer
+                    data_out[0] += used; data_out[1] -= used
             out.append((kn.ident, kn.filter, kn.flags, fflags, data, kn.udata, ext))
             if self.k.emu.trace_sys:
                 print(f'[kq] event filter {kn.filter} ident {kn.ident:#x} flags {kn.flags:#x} fflags {fflags:#x} data {data} interval {kn.interval}')

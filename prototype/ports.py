@@ -18,7 +18,7 @@ MACH_MSGH_BITS_COMPLEX = 0x80000000
 
 # dispositions a sender names -> what the receiver gets
 RECEIVED = {16: 16, 17: 17, 18: 18, 19: 17, 20: 17, 21: 18}   # MOVE_RECEIVE, MOVE_SEND, MOVE_SEND_ONCE, COPY_SEND, MAKE_SEND, MAKE_SEND_ONCE
-TRAILER_SIZES = {0: 8, 1: 12, 2: 20, 3: 52, 4: 56, 5: 60, 6: 68, 7: 68}
+TRAILER_SIZES = {0: 8, 1: 12, 2: 20, 3: 52, 4: 60, 5: 64, 6: 68, 7: 68}
 
 # audit tokens: auid, euid, egid, ruid, rgid, pid, asid, pidversion
 TOKEN_KERNEL = (0, 0, 0, 0, 0, 0, 0, 0)
@@ -27,11 +27,13 @@ TOKEN_SYSTEM = (0xffffffff, 501, 501, 501, 501, 50, 100000, 0)     # a system da
 TOKEN_APP = (501, 501, 501, 501, 501, 1234, 100000, 0)
 
 
-def trailer(option, seqno=0, token=TOKEN_KERNEL):
+def trailer(option, seqno=0, token=TOKEN_KERNEL, context=0):
     """The trailer the receive option asks for: type 0, size, seqno, security token (uid, gid),
-    audit token, then zeros for the context and labels."""
+    audit token, the receiving port's context (libxpc finds its connection or reply record by
+    it), then zeros for the labels."""
     size = TRAILER_SIZES.get((option >> 24) & 0xf, 8)
     t = struct.pack('<III', 0, size, seqno) + struct.pack('<II', token[1], token[2]) + struct.pack('<8I', *token)
+    t += struct.pack('<Q', context & 0xffffffffffffffff)
     t += bytes(max(0, size - len(t)))
     return t[:size]
 
@@ -175,7 +177,7 @@ class Ports:
     def deliver(self, port, buf_p, buf_size, option):
         """Write the first message on port into the receive buffer. Returns a kern_return."""
         raw, ool, token = port.queue[0]
-        tr = trailer(option, token=token)
+        tr = trailer(option, token=token, context=port.context)
         if len(raw) + len(tr) > buf_size:
             if option & MACH_RCV_LARGE:
                 self.emu.w32(buf_p + 4, len(raw) + len(tr))

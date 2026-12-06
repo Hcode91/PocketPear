@@ -3,6 +3,29 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
+## 0.3.0-alpha
+
+**iOS 10 firmware**
+- PocketPear now also runs on an iPhone 5 iOS 10.3.4 (build 14G61) root filesystem, imported the
+  same way as iOS 6. Wipeout, Resident Evil: Degeneration, WWE SmackDown vs. Raw 2010, Putt-Putt
+  Golf HD and Marble Blast Mobile reach play on it. iOS 6 works as before.
+- Games are shown in the orientation their own settings ask for, and touches follow it (landscape
+  either way round).
+
+**Controls**
+- **Tilt:** games that steer by tilting the iPhone read your phone's accelerometer. Hold the
+  phone the way you want to play when a level starts.
+- **Typing:** when a game asks for text, your phone's keyboard comes up. Typing, backspace and
+  Done go to the game; the iPhone's own keyboard isn't drawn. Tap the game to bring the keyboard
+  back if you close it too early.
+
+**Fixes**
+- Text drawn one letter at a time (Marble Blast's menus) no longer shows only the first letter.
+- A game that frees its first picture view (Marble Blast) no longer crashes.
+- Old games that free an object themselves no longer crash on iOS 10 (Resident Evil).
+- Much less memory: the system library file is no longer read into memory whole, and its list of
+  names takes about a fifth of the space.
+
 ## 0.2.0-alpha
 
 - A phone-style home screen: games as icons over a wallpaper, a dock with Firmware, Add Game,

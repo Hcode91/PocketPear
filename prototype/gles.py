@@ -190,6 +190,7 @@ class GLES:
         self.calls = None
         self.fn = {}
         self.drawable_layers = set() # CAEAGLLayers given renderbuffer storage (uicompose keys them out)
+        self.layer_weak = {}         # layer -> guest slot holding a weak reference to it
         self.last_present = 0.0      # wall time of the last presented GL frame
         w, h = getattr(emu, 'screen_points', (320, 568))
         s = getattr(emu, 'screen_scale', 2)
@@ -322,8 +323,9 @@ class GLES:
         """syms: name -> address for OpenGLES.framework; thumb: set of Thumb addresses."""
         from guestcall import InlineCalls
         self.calls = InlineCalls(self.emu, stubs)
-        self.fn = {n.split(' (')[0]: a for n, a in zip(self.emu.syms.names, self.emu.syms.addrs)
-                   if n in ('_objc_msgSend_stret (libobjc.A.dylib)', '_sel_registerName (libobjc.A.dylib)')}
+        self.fn = {n.split(' (')[0]: self.emu.syms[n] for n in
+                   ('_objc_msgSend_stret (libobjc.A.dylib)', '_sel_registerName (libobjc.A.dylib)')
+                   if n in self.emu.syms}
         ES1_NAMES.update(_es1_names())
         made = native = 0
         plain = not os.environ.get('GL_ERRORS') and not os.environ.get('PP_GL_FIRST')
@@ -537,6 +539,14 @@ class GLES:
                 if bw >= 1 and bh >= 1 and (bw > bh) != (size[0] > size[1]):
                     print(f'[gles] layer {layer:#x} is {bw:g}x{bh:g} points; the renderbuffer follows it')
                     size[0], size[1] = int(round(bw)), int(round(bh))
+            # a weak reference, so the UI compositor can tell when the game has freed the layer
+            # (Marble Blast replaces its first GL view): messaging a freed layer crashes
+            init_weak = self.emu.syms.fn.get('_objc_initWeak')
+            if layer and init_weak and layer not in self.layer_weak and len(self.layer_weak) < 900:
+                slot = self._rect_buf + 64 + 4 * len(self.layer_weak)
+                self.emu.write(slot, bytes(4))
+                yield (init_weak, [slot, layer])
+                self.layer_weak[layer] = slot
             self.on_own_context(store)()
             return 1
         if self.calls is not None:
@@ -1108,9 +1118,14 @@ class GLES:
             blob += data + bytes((-len(data)) % 4)
             layout.append((idx, size, typ, norm, st, off - first * st if False else off))
         _gl.glBufferData(GL_ARRAY_BUFFER, len(blob), blob, 0x88E0)       # GL_STREAM_DRAW
+        # the copied data starts at element `first`. When every enabled array was copied the draw
+        # starts at 0 (an offset of off - first * stride is below the buffer, which drivers
+        # reject: Marble Blast's text lost every glyph after the first). With some arrays in the
+        # game's own buffers the draw keeps `first`, and the copies are offset to match.
+        self.client_first0 = all(i in self.attribs for i in enabled)
+        shift = 0 if self.client_first0 else first
         for idx, size, typ, norm, st, off in layout:
-            # the copied data starts at element `first`
-            _gl.glVertexAttribPointer(idx, size, typ, norm, st, ctypes.c_void_p(off - first * st))
+            _gl.glVertexAttribPointer(idx, size, typ, norm, st, ctypes.c_void_p(off - shift * st))
         return vbo
 
     def finish_client_arrays(self, vbo):
@@ -1124,7 +1139,7 @@ class GLES:
         self.draws += 1
         self.client_draws += bool(self.attribs)
         vbo = self.upload_client_arrays(first, count)
-        _gl.glDrawArrays(mode, first, count)
+        _gl.glDrawArrays(mode, 0 if vbo is not None and self.client_first0 else first, count)
         self.finish_client_arrays(vbo)
 
     # Debug aid (PP_GL_EMPTYTEX): reports draws that sample a texture whose storage was never given

@@ -100,7 +100,7 @@ def import_firmware(fds, names, files_dir, progress=None):
             fwimport.extract_hfs(vol, tmp, progress)
         if not os.path.exists(os.path.join(tmp, CACHE_IN_ROOT)):
             shutil.rmtree(tmp, ignore_errors=True)
-            return 'That image has no ' + CACHE_IN_ROOT + ' - it needs the root filesystem of an iPhone 5 firmware (iOS 6).'
+            return 'That image has no ' + CACHE_IN_ROOT + ' - it needs the root filesystem of an iPhone 5 firmware (iOS 6 or iOS 10.3.4).'
         if os.path.exists(dest):
             shutil.rmtree(dest)
         os.rename(tmp, dest)
@@ -384,6 +384,10 @@ def run(files_dir, app_path, listener, realtime=False, turn='auto', detailed_log
         e.movies.sink = movie_event
 
         e.gles.frame_sink = sink
+
+        def keyboard(show):
+            listener.onKeyboard(bool(show))
+        e.textinput.sink = keyboard
         e.run(0)
         listener.onLog(f'[pocketpear] stopped after {frames[0]} frames')
     except BaseException as ex:
@@ -409,6 +413,42 @@ def touches(ids, xs, ys, lifted):
     e = _emu
     if e is not None:
         e.kernel.touches.inject_all(list(ids), list(xs), list(ys), int(lifted))
+
+
+def type_text(text):
+    """Text typed on the phone's keyboard, for the field the game is editing."""
+    e = _emu
+    if e is not None:
+        e.textinput.type_text(str(text))
+
+
+def backspace(count=1):
+    e = _emu
+    if e is not None:
+        e.textinput.backspace(int(count))
+
+
+def enter():
+    e = _emu
+    if e is not None:
+        e.textinput.enter()
+
+
+def tilt(ax, ay, az, rotation):
+    """The phone's accelerometer (m/s^2, its own axes) and its screen rotation (0-3, Surface.ROTATION_*),
+    as the iPhone's accelerometer would read it held the way the game's picture is shown."""
+    e = _emu
+    if e is None or getattr(e, 'accel', None) is None:
+        return
+    g = 9.80665
+    # to the axes of the screen as the player sees it (x right, y up)
+    rotation = int(rotation) & 3
+    sx, sy = [(ax, ay), (-ay, ax), (-ax, -ay), (ay, -ax)][rotation]
+    # to the iPhone's axes, for the game's interface orientation (the picture is shown upright)
+    o = getattr(getattr(e, 'ui', None), 'orientation', 1)
+    x, y = {1: (sx, sy), 2: (-sx, -sy), 3: (sy, -sx), 4: (-sy, sx)}.get(o, (sx, sy))
+    # Android reads +g out of the screen lying face up; iOS reads -1 there
+    e.accel.set(-x / g, -y / g, -az / g)
 
 
 def note(line):

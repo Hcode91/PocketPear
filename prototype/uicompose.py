@@ -44,11 +44,7 @@ class Compositor:
         self.count = 0
         self.ctx = 0
         self.failed = False
-        names = {}
-        for a, n in zip(emu.syms.names, emu.syms.addrs):
-            if ' (' in a:
-                names.setdefault(a.split(' (')[0], n)
-        self.fn = names
+        self.fn = emu.syms.fn
 
     # Checks the CoreGraphics and runtime functions it needs exist, then sets up the screen-sized
     # bitmap the views are drawn into and the strings it will need in guest memory.
@@ -79,7 +75,11 @@ class Compositor:
 
     def main_waiting(self):
         main = self.emu.sched.threads[0]
-        return not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')
+        if not (not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')):
+            return False
+        if self.emu.ios >= 10:          # only a run loop wait (see DisplayLinks.main_waiting)
+            return self.emu.frontboard.main_waiting()
+        return True
 
     # When the compositor (or a queued movie notification) next wants the main thread, or None.
     def next_due(self):
@@ -171,7 +171,17 @@ class Compositor:
         drawn = 0
         if app:
             self.orientation = yield from self.send(app, 'statusBarOrientation')
-            gl_layers = list(getattr(self.emu.gles, 'drawable_layers', ()))
+            gles = self.emu.gles
+            gl_layers = []
+            for layer in list(getattr(gles, 'drawable_layers', ())):
+                slot = getattr(gles, 'layer_weak', {}).get(layer)
+                if slot and '_objc_loadWeakRetained' in self.fn:
+                    alive, _ = yield (self.fn['_objc_loadWeakRetained'], [slot])
+                    if not alive:              # the game freed it
+                        gles.drawable_layers.discard(layer)
+                        continue
+                    yield (self.fn['_objc_release'], [alive])
+                gl_layers.append(layer)
             saved = []
             for layer in gl_layers:
                 old = yield from self.send(layer, 'backgroundColor')
@@ -184,6 +194,11 @@ class Compositor:
                 w = yield from self.send(windows, 'objectAtIndex:', i)
                 hidden = (yield from self.send(w, 'isHidden')) & 0xff
                 if hidden:
+                    continue
+                # the iPhone's keyboard lives in a UITextEffectsWindow: the phone's own keyboard
+                # stands in for it (textinput.py), so it isn't drawn (iOS 10's has no keys)
+                effects = yield from self.cls('UITextEffectsWindow')
+                if effects and (yield from self.send(w, 'isKindOfClass:', effects)) & 0xff:
                     continue
                 layer = yield from self.send(w, 'layer')
                 yield from self.send(layer, 'renderInContext:', self.ctx)

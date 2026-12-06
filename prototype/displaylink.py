@@ -11,6 +11,7 @@ saved, it calls [target selector:link], and the call returns into a stub that pu
 back exactly as it was. That is the same stack a real tick runs on (the run loop's source
 handler, called from inside the wait), and it needs no help from the run loop itself.
 """
+import os
 import struct
 
 from unicorn.arm_const import *
@@ -43,6 +44,11 @@ METHODS = {
     '-[CADisplayLink timestamp]': 'get_timestamp',
     '-[CADisplayLink duration]': 'get_duration',
     '-[CADisplayLink dealloc]': 'dealloc',
+    # iOS 10 (UIKit's event fetcher asks for these)
+    '-[CADisplayLink maximumRefreshRate]': 'get_max_rate',
+    '-[CADisplayLink targetTimestamp]': 'get_target_timestamp',
+    '-[CADisplayLink preferredFramesPerSecond]': 'preferred_fps',
+    '-[CADisplayLink setPreferredFramesPerSecond:]': 'set_preferred_fps',
 }
 
 
@@ -59,7 +65,7 @@ class DisplayLinks:
 
     # Replaces the CADisplayLink methods in METHODS (QuartzCore) with the Python ones below.
     def install(self, stubs):
-        names = dict(zip(self.emu.syms.names, self.emu.syms.addrs))
+        names = self.emu.syms
         made = 0
         for name, attr in METHODS.items():
             addr = names.get(name + ' (QuartzCore)')
@@ -122,12 +128,14 @@ class DisplayLinks:
         self.ret(0)
 
     def remove_from_runloop(self):
+        if os.environ.get('PP_DLTRACE'): print('[displaylink] remove_from_runloop', hex(self.uc.reg_read(UC_ARM_REG_R0)), hex(self.args(3)[2]), self.emu.syms.name(self.uc.reg_read(UC_ARM_REG_LR)))
         l = self.link()
         if l:
             l.added = False
         self.ret(0)
 
     def invalidate(self):
+        if os.environ.get('PP_DLTRACE'): print('[displaylink] invalidate', hex(self.uc.reg_read(UC_ARM_REG_R0)), hex(self.args(3)[2]), self.emu.syms.name(self.uc.reg_read(UC_ARM_REG_LR)))
         l = self.link()
         if l:
             l.added = False
@@ -135,6 +143,7 @@ class DisplayLinks:
         self.ret(0)
 
     def dealloc(self):
+        if os.environ.get('PP_DLTRACE'): print('[displaylink] dealloc', hex(self.uc.reg_read(UC_ARM_REG_R0)), hex(self.args(3)[2]), self.emu.syms.name(self.uc.reg_read(UC_ARM_REG_LR)))
         self.links.pop(self.uc.reg_read(UC_ARM_REG_R0), None)
         self.ret(0)
 
@@ -150,6 +159,7 @@ class DisplayLinks:
         self.ret(l.interval if l else 1)
 
     def set_paused(self):
+        if os.environ.get('PP_DLTRACE'): print('[displaylink] set_paused', hex(self.uc.reg_read(UC_ARM_REG_R0)), hex(self.args(3)[2]), self.emu.syms.name(self.uc.reg_read(UC_ARM_REG_LR)))
         l = self.link()
         if l:
             l.paused = bool(self.args(3)[2] & 0xff)
@@ -168,6 +178,25 @@ class DisplayLinks:
     def get_duration(self):
         self.ret_double(1 / REFRESH)
 
+    def get_max_rate(self):
+        self.ret_double(REFRESH)
+
+    def get_target_timestamp(self):
+        l = self.link()
+        self.ret_double((l.timestamp if l else 0.0) + (l.interval if l else 1) / REFRESH)
+
+    # preferredFramesPerSecond is frameInterval's iOS 10 form: 0 means the display's rate.
+    def preferred_fps(self):
+        l = self.link()
+        self.ret(int(REFRESH / (l.interval if l else 1)))
+
+    def set_preferred_fps(self):
+        l = self.link()
+        n = self.args(3)[2]
+        if l:
+            l.interval = max(1, round(REFRESH / n)) if n > 0 else 1
+        self.ret(0)
+
     # -------------------------------------------------------------------- ticking
     def active(self):
         return [(a, l) for a, l in self.links.items() if l.added and not l.paused and l.target]
@@ -184,7 +213,13 @@ class DisplayLinks:
         ui = getattr(self.emu, 'ui', None)
         if ui is not None and ui.calls is not None and ui.calls.busy():
             return False
-        return not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')
+        if not (not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')):
+            return False
+        # iOS 10 waits for XPC replies on the main thread (CFPrefs, LaunchServices...): only a
+        # run loop wait (a port set) may be borrowed, or the tick runs inside the caller's locks.
+        if self.emu.ios >= 10:
+            return self.emu.frontboard.main_waiting()
+        return True
 
     def deliver(self):
         """If a tick is due and the main thread waits in mach_msg, borrow it to run the tick."""

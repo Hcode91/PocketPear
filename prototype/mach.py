@@ -14,8 +14,8 @@ NDR = struct.pack('<8B', 0, 0, 0, 0, 1, 0, 0, 0)
 NAMES = {200: 'host_info', 201: 'host_kernel_version', 202: 'host_page_size', 205: 'host_get_io_master',
          206: 'host_get_clock_service', 3405: 'task_info', 3409: 'task_get_special_port', 3410: 'task_set_special_port',
          3402: 'task_threads', 3418: 'semaphore_create', 3419: 'semaphore_destroy', 3404: 'mach_ports_lookup', 3206: 'mach_port_deallocate', 3204: 'mach_port_allocate',
-         3213: 'mach_port_request_notification', 3214: 'mach_port_insert_right', 3218: 'mach_port_get_attributes',
-         3217: 'mach_port_set_attributes', 3216: 'mach_port_get_attributes',
+         3213: 'mach_port_request_notification', 3214: 'mach_port_insert_right', 3217: 'mach_port_get_attributes',
+         3218: 'mach_port_set_attributes', 3216: 'mach_port_set_seqno',
          4800: 'mach_vm_allocate', 4801: 'mach_vm_deallocate', 4802: 'mach_vm_protect', 4811: 'mach_vm_map',
          4816: 'mach_vm_region', 3800: 'vm_region', 3801: 'vm_allocate', 3802: 'vm_deallocate', 3803: 'vm_protect',
          3812: 'vm_map', 3612: 'thread_info', 3616: 'thread_policy', 3617: 'thread_policy_set', 3618: 'thread_policy_get',
@@ -67,7 +67,8 @@ class MachMsg:
         token = TOKEN_LAUNCHD if dest == 'bootstrap' else TOKEN_KERNEL
         if isinstance(out, bytearray):     # pre-built complex reply body (after the header)
             if option & MACH_RCV_MSG:
-                header = struct.pack('<6I', 0x80000000 | 0x12, 24 + len(out), 0, local, 0, mid + 100)
+                rid = 0x20000000 if mid == 0x10000000 else mid + 100     # XPC pipe replies
+                header = struct.pack('<6I', 0x80000000 | 0x12, 24 + len(out), 0, local, 0, rid)
                 self.emu.write(msg_p, header + bytes(out) + trailer(option, token=token))
             return KERN_SUCCESS
         if out is None:
@@ -89,7 +90,9 @@ class MachMsg:
             self.emu.write(msg_p, header + reply + trailer(option, token=token))
         else:
             # complex: header, body count, port descriptors, NDR, trailing data
-            desc = b''.join(struct.pack('<I', p) + struct.pack('<I', 0) + struct.pack('<HBB', 0, 0x11, 0) for p in ports)
+            # a port is a name (a send right) or (name, disposition as received)
+            desc = b''.join(struct.pack('<IIHBB', *((p[0], 0, 0, p[1], 0) if isinstance(p, tuple) else (p, 0, 0, 0x11, 0)))
+                            for p in ports)
             reply = struct.pack('<I', len(ports)) + desc + (NDR + trailing if trailing else b'')
             header = struct.pack('<6I', 0x80000012, 24 + len(reply), 0, local, 0, mid + 100)
             self.emu.write(msg_p, header + reply + trailer(option, token=token))
@@ -119,6 +122,11 @@ class MachMsg:
             p = getattr(self.k, 'bootstrap_port', None) or self.k.new_port('bootstrap')
             self.k.bootstrap_port = p
             return ([p], None)
+        if self.emu.ios >= 10:
+            # Others, as a device answers them: the task's own ports, the host, or (for ports
+            # nobody set) MACH_PORT_NULL. libdispatch's manager asks and stops on a failure.
+            special = {1: self.k.task_port, 2: self.k.host_port, 3: self.k.task_port}.get(which, 0)
+            return ([special], None)
         return None
 
     # task_info: TASK_DYLD_INFO tells libSystem where dyld keeps its list of loaded images.
@@ -157,6 +165,20 @@ class MachMsg:
         self.emu.map(a, size)
         self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
         return struct.pack('<iI', KERN_SUCCESS, a)
+
+    # mach_vm_map (iOS 10): as vm_map, with 64-bit address, size and mask.
+    def mig_mach_vm_map(self, body, port):
+        address, size, mask = struct.unpack_from('<QQQ', body, 24)
+        flags, = struct.unpack_from('<I', body, 48)
+        if flags & 1 or not address:            # VM_FLAGS_ANYWHERE
+            align = max(4096, (mask + 1) if mask else 4096)
+            a = self.emu.find_free(size + align)
+            a = (a + align - 1) & ~(align - 1)
+        else:
+            a = address
+        self.emu.map(a, size)
+        self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
+        return struct.pack('<iQ', KERN_SUCCESS, a)
 
     # mach_ports_lookup: the task's registered ports, all null here.
     def mig_mach_ports_lookup(self, body, port):
@@ -265,6 +287,8 @@ class MachMsg:
         p = self.k.pr.get(name)
         if p is None:
             return struct.pack('<i', 15)
+        if self.k.emu.trace_sys or os.environ.get('PP_IPC'):
+            print(f'[mach] get_context {name:#x} -> {p.context:#x}')
         return struct.pack('<iQ', KERN_SUCCESS, p.context)
 
     # mach_port_type: what rights the task holds for a port name.
@@ -282,5 +306,24 @@ class MachMsg:
         else:
             t = 0x10000                                        # send
         return struct.pack('<iI', KERN_SUCCESS, t)
-    def mig_mach_port_request_notification(self, body, port): return ([0], b'')
+    # mach_port_request_notification: no notification is ever sent; the previous request (none)
+    # comes back as a send-once right, which is what MIG checks for.
+    def mig_mach_port_request_notification(self, body, port): return ([(0, 18)], b'')
     def mig_mach_port_set_attributes(self, body, port): return struct.pack('<i', KERN_SUCCESS)
+
+    # mach_port_get_attributes: the queue limit (IOKit reads it before raising it for its HID
+    # event port), the receive status, or the dead-name request table size.
+    def mig_mach_port_get_attributes(self, body, port):
+        name, flavor, count = struct.unpack_from('<III', body, 8)
+        if flavor == 1:                         # MACH_PORT_LIMITS_INFO: mpl_qlimit
+            info = [5]
+        elif flavor == 2:                       # MACH_PORT_RECEIVE_STATUS (mach_port_status_t)
+            p = self.k.pr.get(name)
+            n = len(p.queue) if p is not None and hasattr(p, 'queue') else 0
+            info = [0, 0, 0, 0, 5, n, 0, 0, 0, 0]
+        elif flavor == 3:                       # MACH_PORT_DNREQUESTS_SIZE
+            info = [0]
+        else:
+            return struct.pack('<iI', 4, 0)     # KERN_INVALID_ARGUMENT
+        info = info[:count]
+        return struct.pack('<iI', KERN_SUCCESS, len(info)) + struct.pack(f'<{len(info)}i', *info)
