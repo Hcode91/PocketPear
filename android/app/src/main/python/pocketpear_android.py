@@ -100,7 +100,7 @@ def import_firmware(fds, names, files_dir, progress=None):
             fwimport.extract_hfs(vol, tmp, progress)
         if not os.path.exists(os.path.join(tmp, CACHE_IN_ROOT)):
             shutil.rmtree(tmp, ignore_errors=True)
-            return 'That image has no ' + CACHE_IN_ROOT + ' - it needs the root filesystem of an iPhone 5 firmware (iOS 6).'
+            return 'That image has no ' + CACHE_IN_ROOT + ' - it needs the root filesystem of an iPhone 5 firmware (iOS 6 or iOS 10.3.4).'
         if os.path.exists(dest):
             shutil.rmtree(dest)
         os.rename(tmp, dest)
