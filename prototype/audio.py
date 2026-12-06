@@ -15,6 +15,11 @@ SYSTEM_SOUND_FUNCS = ['AudioServicesCreateSystemSoundID', 'AudioServicesDisposeS
                       'AudioServicesPlaySystemSound', 'AudioServicesPlayAlertSound',
                       'AudioServicesAddSystemSoundCompletion', 'AudioServicesRemoveSystemSoundCompletion']
 
+SESSION_FUNCS = ['AudioSessionInitialize', 'AudioSessionSetActive', 'AudioSessionSetActiveWithFlags',
+                 'AudioSessionSetProperty', 'AudioSessionGetProperty', 'AudioSessionGetPropertySize',
+                 'AudioSessionAddPropertyListener', 'AudioSessionRemovePropertyListener',
+                 'AudioSessionRemovePropertyListenerWithUserData']
+
 FUNCS = ['AudioQueueNewOutput', 'AudioQueueAllocateBuffer', 'AudioQueueAllocateBufferWithPacketDescriptions',
          'AudioQueueFreeBuffer', 'AudioQueueEnqueueBuffer', 'AudioQueueEnqueueBufferWithParameters',
          'AudioQueueStart', 'AudioQueuePrime', 'AudioQueueStop', 'AudioQueuePause', 'AudioQueueFlush',
@@ -65,6 +70,103 @@ class AudioQueues:
                 sys_made += 1
         if sys_made:
             print(f'[audio] {sys_made} system sound functions replaced (silent)')
+        # iOS 10's AudioSession is a client of mediaserverd over XPC, which is not here: every
+        # call fails and some throw a CAException out of a run loop callout. The session is
+        # answered here instead (iOS 6's fails quietly and is left alone).
+        if getattr(self.emu, 'ios', 6) >= 10:
+            self.session_props = {}
+            sess = 0
+            for f in SESSION_FUNCS:
+                a = names.get('_' + f + ' (AudioToolbox)')
+                if a is not None:
+                    stubs.replace(a, getattr(self, f), a in self.emu.syms.thumb)
+                    sess += 1
+            if sess:
+                print(f'[audio] {sess} AudioSession functions replaced')
+            self.skip_codec_hardware_probe(names, stubs)
+
+    # AudioCodecs' one-time hardware probe (run under pthread_once the first time AudioToolbox
+    # registers codecs, i.e. from alcOpenDevice or the first audio unit) walks IOKit's audio
+    # devices and throws a CAException when it finds none, which nothing catches. Here there is
+    # no IOKit, so the probe is skipped and leaves the empty device list it would have made.
+    # The probe is a private function: found from RegisterExternalAudioCodecs (iOS 10.3.4) and
+    # checked by its first bytes.
+    def skip_codec_hardware_probe(self, names, stubs):
+        reg = names.get('_RegisterExternalAudioCodecs (AudioCodecs)')
+        if reg is None:
+            return
+        probe = (reg & ~1) + 0x1f9d4
+        try:
+            head = self.emu.read(probe, 12)
+        except Exception:
+            return
+        if head[:8] != bytes.fromhex('f0b503af2de9000d'):
+            print(f'[audio] AudioCodecs hardware probe not found at {probe:#x}; left alone')
+            return
+        # the global the probe fills: movw/movt/add pc at probe+0x1c
+        lo = self.movw_imm(probe + 0x1c)
+        hi = self.movw_imm(probe + 0x20)
+        glob = ((hi << 16) | lo) + probe + 0x24 + 4 & 0xffffffff
+        self.codec_list_global = glob
+        stubs.replace(probe, self.codec_hardware_probe, True)
+        print(f'[audio] AudioCodecs hardware probe at {probe:#x} skipped (device list {glob:#x})')
+
+    def movw_imm(self, a):
+        hw1, hw2 = struct.unpack('<HH', self.emu.read(a, 4))
+        return ((hw1 & 0xf) << 12) | (((hw1 >> 10) & 1) << 11) | (((hw2 >> 12) & 7) << 8) | (hw2 & 0xff)
+
+    def codec_hardware_probe(self):
+        if not self.emu.r32(self.codec_list_global):
+            v = self.alloc(16)
+            self.emu.write(v, bytes(16))
+            self.emu.w32(self.codec_list_global, v)
+        self.ret(0)
+
+    # ------------------------------------------------------------------ audio session
+    def AudioSessionInitialize(self): self.ret(0)
+    def AudioSessionSetActive(self): self.ret(0)
+    def AudioSessionSetActiveWithFlags(self): self.ret(0)
+    def AudioSessionAddPropertyListener(self): self.ret(0)
+    def AudioSessionRemovePropertyListener(self): self.ret(0)
+    def AudioSessionRemovePropertyListenerWithUserData(self): self.ret(0)
+
+    def AudioSessionSetProperty(self):
+        pid, size, data = self.arg(0), self.arg(1), self.arg(2)
+        if data and 0 < size <= 64:
+            self.session_props[pid] = self.emu.read(data, size)
+        self.ret(0)
+
+    def session_value(self, pid):
+        if pid in self.session_props:
+            return self.session_props[pid]
+        tag = pid.to_bytes(4, 'big')
+        if tag in (b'hwsr', b'cshw'):                    # hardware sample rate (Float64)
+            return struct.pack('<d', 44100.0)
+        if tag == b'chan' or tag == b'choc':             # output channels
+            return struct.pack('<I', 2)
+        if tag == b'cbuf' or tag == b'iobd':             # buffer duration (Float32)
+            return struct.pack('<f', 0.023)
+        if tag == b'ovol':                               # output volume (Float32)
+            return struct.pack('<f', 1.0)
+        if tag == b'cact':                               # category: solo ambient
+            return b'solo'[::-1]
+        return struct.pack('<I', 0)                      # othr, inav, ... : no / zero
+
+    def AudioSessionGetProperty(self):
+        pid, size_p, data = self.arg(0), self.arg(1), self.arg(2)
+        v = self.session_value(pid)
+        if size_p:
+            n = min(self.emu.r32(size_p), len(v)) if self.emu.r32(size_p) else len(v)
+            if data:
+                self.emu.write(data, v[:n])
+            self.emu.w32(size_p, n)
+        self.ret(0)
+
+    def AudioSessionGetPropertySize(self):
+        pid, out = self.arg(0), self.arg(1)
+        if out:
+            self.emu.w32(out, len(self.session_value(pid)))
+        self.ret(0)
 
     def AudioServicesCreateSystemSoundID(self):
         _url, out = self.arg(0), self.arg(1)

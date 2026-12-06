@@ -79,7 +79,11 @@ class Compositor:
 
     def main_waiting(self):
         main = self.emu.sched.threads[0]
-        return not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')
+        if not (not main.dead and main.ready is not None and main.why.startswith('mach_msg receive')):
+            return False
+        if self.emu.ios >= 10:          # only a run loop wait (see DisplayLinks.main_waiting)
+            return self.emu.frontboard.main_waiting()
+        return True
 
     # When the compositor (or a queued movie notification) next wants the main thread, or None.
     def next_due(self):

@@ -46,6 +46,14 @@ class FixedAnswers:
     # for every later call.
     def ask(self, me):
         send = self.fn['_objc_msgSend']
+        if getattr(self.emu, 'ios', 6) >= 10 and '_MGCopyAnswer' in self.fn:
+            # iOS 10's UIDevice has no deviceInfoForKey:; ask MobileGestalt directly
+            # (MGCopyAnswer returns a retained string).
+            key, _ = yield (self.fn['_CFStringCreateWithCString'], [0, self.str['ProductVersion'], 0x08000100])
+            v, _ = yield (self.fn['_MGCopyAnswer'], [key])
+            if v:
+                self.version = v
+            return v
         sel, _ = yield (self.fn['_sel_registerName'], [self.str['deviceInfoForKey:']])
         key, _ = yield (self.fn['_CFStringCreateWithCString'], [0, self.str['ProductVersion'], 0x08000100])
         v, _ = yield (send, [me, sel, key])

@@ -35,6 +35,16 @@ class Bootstrap:
         self.providers['com.apple.system.logger'] = lambda: SysLogger(kernel).port
         from services.bks import DisplayServices
         self.providers['com.apple.backboard.display.services'] = lambda: DisplayServices(kernel).port
+        from services.bks import FrontBoardWorkspace
+        self.providers['com.apple.frontboard.workspace'] = lambda: FrontBoardWorkspace(kernel).port
+        # Services an iOS 10 app only tells things (no reply awaited): a port that takes the
+        # messages is enough, where a failed lookup would crash libxpc's connection handler.
+        from services.bks import SilentService
+        for n in ('com.apple.assertiond.processinfoservice',):
+            self.providers[n] = (lambda n=n: SilentService(kernel, n.split('.')[-2]).port)
+        from services.bks import EmptyXpcReplies
+        for n in ('com.apple.ReportCrash.SimulateCrash',):
+            self.providers[n] = (lambda n=n: EmptyXpcReplies(kernel, 'reportcrash').port)
         from services.carender import RenderServer
         self.providers['com.apple.CARenderServer'] = lambda: RenderServer(kernel).port
 

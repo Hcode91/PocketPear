@@ -355,6 +355,14 @@ class Emulator:
         self.ui = Compositor(self)
         if not os.environ.get('PP_NO_UI'):
             self.ui.install(self.stubs)
+        from frontboard import FrontBoard
+        self.frontboard = FrontBoard(self)
+        if self.ios >= 9:
+            self.frontboard.install(self.stubs)
+        from hidtouch import HidTouches
+        self.hidtouch = HidTouches(self)
+        if self.ios >= 10:
+            self.hidtouch.install(self.stubs)
         from movie import Movies
         self.movies = Movies(self)
         if not os.environ.get('PP_NO_MOVIE'):
@@ -451,7 +459,8 @@ class Emulator:
 
     def next_external(self):
         """The next thing due from outside the guest: a display link tick or a scripted touch."""
-        ds = [d for d in (self.displaylinks.next_due(), self.ui.next_due(), self.kernel.touches.next_due()) if d is not None]
+        ds = [d for d in (self.displaylinks.next_due(), self.ui.next_due(), self.kernel.touches.next_due(),
+                            self.frontboard.next_due(), self.hidtouch.next_due()) if d is not None]
         return min(ds) if ds else None
 
     def preset_screen(self):
@@ -656,6 +665,8 @@ class Emulator:
         while self.kernel.exited is None and not self.quit:
             self.displaylinks.deliver()
             self.ui.deliver()
+            self.frontboard.deliver()
+            self.hidtouch.deliver()
             self.kernel.touches.deliver(CLOCK.now())
             t, state = self.sched.pick()
             if t is None and state == 'external':

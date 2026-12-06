@@ -184,6 +184,9 @@ class Touches:
         return h / scale - ly, lx
 
     def next_due(self):
+        if self.k.emu.ios >= 10:            # IOHIDEvents (hidtouch.py), no launch event needed
+            ts = [e[0] for e in self.events[:1]] + [e[0] for e in self.scripted[:1]]
+            return min(ts) if ts else None
         if not self.k.launcher.sent or self.k.launcher.port is None:
             return None
         ts = [e[0] for e in self.events[:1]] + [e[0] for e in self.scripted[:1]]
@@ -192,6 +195,9 @@ class Touches:
     # Sends the touches that are due: from the PP_TOUCH script on desktop runs, or the live fingers
     # the phone app reported.
     def deliver(self, now):
+        if self.k.emu.ios >= 10:
+            self.deliver_hid(now)
+            return
         if not self.k.launcher.sent:
             return
         while self.scripted and self.scripted[0][0] <= now:
@@ -214,6 +220,22 @@ class Touches:
             if kind != TOUCH_DRAGGED or new or any(not p[3] for p in paths) or os.environ.get('PP_TOUCH_TRACE'):
                 fingers = ' '.join(f'{s}:{"down" if d else "up"}({x:.0f},{y:.0f})' for s, x, y, d in paths)
                 print(f'[backboard] touch {("down", "drag", "", "", "up")[kind - 1]} t={now:.2f}s {fingers}')
+
+
+    def deliver_hid(self, now):
+        hid = getattr(self.k.emu, 'hidtouch', None)
+        if hid is None or hid.calls is None:
+            return
+        while self.scripted and self.scripted[0][0] <= now:
+            t, kind, x, y = self.scripted.pop(0)
+            self.update({-1: (kind, x, y)}, at=t)
+        while self.events and self.events[0][0] <= now:
+            _, _, kind, paths = self.events.pop(0)
+            name = {TOUCH_DOWN: 'down', TOUCH_DRAGGED: 'drag', TOUCH_UP: 'up'}[kind]
+            hid.add(int(now * 24e6), name, paths)
+            if kind != TOUCH_DRAGGED or os.environ.get('PP_TOUCH_TRACE'):
+                fingers = ' '.join(f'{s}:{"down" if d else "up"}({x:.0f},{y:.0f})' for s, x, y, d in paths)
+                print(f'[hid] touch {name} t={now:.2f}s {fingers}')
 
 
 from services.base import MigServer

@@ -526,6 +526,9 @@ class Kernel:
         task, opts_p, ctx_lo, ctx_hi, name_p = self.args(5)
         flags = self.emu.r32(opts_p) if opts_p else 0
         name = self.new_port('receive')
+        # the context (libxpc and libdispatch keep their connection object there) is read back
+        # with mach_port_get_context
+        self.pr.get(name).context = ctx_lo | (ctx_hi << 32)
         self.emu.w32(name_p, name)
         self.mret(0)
 
@@ -534,8 +537,21 @@ class Kernel:
         task, name = self.args(2)
         self.destroy_port(name)
         self.mret(0)
-    def trap_mach_port_guard(self): self.mret(0)
-    def trap_mach_port_unguard(self): self.mret(0)
+    # mach_port_guard(task, name, guard, strict): a port's guard is its context, which is how
+    # libdispatch finds the reply record of a reply port (mach_port_get_context).
+    def trap_mach_port_guard(self):
+        task, name, lo, hi = self.args(4)
+        p = self.pr.get(name)
+        if p is not None:
+            p.context = lo | (hi << 32)
+        self.mret(0)
+
+    def trap_mach_port_unguard(self):
+        task, name = self.args(2)
+        p = self.pr.get(name)
+        if p is not None:
+            p.context = 0
+        self.mret(0)
 
     # host_create_mach_voucher_trap (iOS 10): vouchers carry activity and importance between
     # processes; here there are none, so every voucher is an inert port.
