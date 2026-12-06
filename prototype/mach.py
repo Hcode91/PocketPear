@@ -17,7 +17,7 @@ NAMES = {200: 'host_info', 201: 'host_kernel_version', 202: 'host_page_size', 20
          3213: 'mach_port_request_notification', 3214: 'mach_port_insert_right', 3217: 'mach_port_get_attributes',
          3218: 'mach_port_set_attributes', 3216: 'mach_port_set_seqno',
          4800: 'mach_vm_allocate', 4801: 'mach_vm_deallocate', 4802: 'mach_vm_protect', 4811: 'mach_vm_map',
-         4816: 'mach_vm_region', 3800: 'vm_region', 3801: 'vm_allocate', 3802: 'vm_deallocate', 3803: 'vm_protect',
+         4813: 'mach_vm_remap', 4816: 'mach_vm_region', 3800: 'vm_region', 3801: 'vm_allocate', 3802: 'vm_deallocate', 3803: 'vm_protect',
          3812: 'vm_map', 3612: 'thread_info', 3616: 'thread_policy', 3617: 'thread_policy_set', 3618: 'thread_policy_get',
          1000: 'clock_get_time', 1001: 'clock_get_attributes', 404: 'bootstrap_look_up',
          3600: 'thread_terminate', 3605: 'thread_suspend', 3606: 'thread_resume', 3603: 'thread_get_state',
@@ -179,6 +179,43 @@ class MachMsg:
         self.emu.map(a, size)
         self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
         return struct.pack('<iQ', KERN_SUCCESS, a)
+
+    # vm_remap / mach_vm_remap: maps a copy of another range of the task's memory. libobjc does
+    # this for imp_implementationWithBlock: it maps a copy of its trampoline code page beside a
+    # data page, so Core Data's and other frameworks' block-based methods jump through it. The
+    # copy is taken now; a later write to the source is not seen (true sharing is not needed by
+    # anything that remaps here).
+    def _remap(self, address, size, mask, flags, src):
+        size = (size + 0xfff) & ~0xfff
+        if flags & 1:                           # VM_FLAGS_ANYWHERE
+            align = max(4096, (mask + 1) if mask else 4096)
+            a = self.emu.find_free(size + align)
+            a = (a + align - 1) & ~(align - 1)
+        else:
+            a = address
+            if not (flags & 0x4000) and not self.emu.is_free(a, size):   # not VM_FLAGS_OVERWRITE
+                return None
+        data = self.emu.read(src, size)
+        self.emu.map(a, size)
+        self.emu.write(a, data)
+        print(f'[mach] remap {src:#x} -> {a:#x} size {size:#x} flags {flags:#x}')
+        return a
+
+    def mig_vm_remap(self, body, port):
+        # complex request: body count, source task port descriptor, NDR, then the arguments
+        address, size, mask, flags, src, copy, inherit = struct.unpack_from('<7I', body, 24)
+        a = self._remap(address, size, mask, flags, src)
+        if a is None:
+            return struct.pack('<i', 3)         # KERN_NO_SPACE
+        return struct.pack('<iIii', KERN_SUCCESS, a, 7, 7)
+
+    def mig_mach_vm_remap(self, body, port):
+        address, size, mask = struct.unpack_from('<QQQ', body, 24)
+        flags, src, copy, inherit = struct.unpack_from('<IQII', body, 48)
+        a = self._remap(address, size, mask, flags, src)
+        if a is None:
+            return struct.pack('<i', 3)
+        return struct.pack('<iQii', KERN_SUCCESS, a, 7, 7)
 
     # mach_ports_lookup: the task's registered ports, all null here.
     def mig_mach_ports_lookup(self, body, port):
