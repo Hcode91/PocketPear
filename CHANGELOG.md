@@ -3,6 +3,17 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
+## Unreleased
+
+**Compile to Native** (experimental)
+- Long-press a game and choose **Compile to Native**. PocketPear translates the game's iPhone code
+  into code for your phone and compiles it there (a few minutes, once), so the game runs at full
+  speed without the emulator. The game's files and the compiled code stay on your phone.
+- The game's menu then switches between **Run: Native** and **Run: Emulator**.
+- First game: Marble Blast Mobile. Others may not work yet: games that use parts of iOS the
+  native player doesn't have yet stop with a message.
+- The APK is larger: it now carries a compiler (clang) for the phone.
+
 ## 0.3.0-alpha
 
 **iOS 10 firmware**

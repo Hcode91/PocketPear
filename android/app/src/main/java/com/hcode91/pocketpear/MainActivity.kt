@@ -326,9 +326,15 @@ class MainActivity : Activity() {
             val v = tile.image
             // opens out of its icon, as on a phone's home screen
             val zoom = ActivityOptions.makeScaleUpAnimation(v, 0, 0, v.width, v.height).toBundle()
-            startActivity(Intent(this, GameActivity::class.java)
-                .putExtra("app", path).putExtra("name", name)
-                .putExtra("realtime", realtime(path)), zoom)
+            val native = if (runNative(path)) nativeStatus(path) else null
+            if (native != null && native.getBoolean("ready"))
+                startActivity(Intent(this, NativeGameActivity::class.java)
+                    .putExtra("library", native.getString("library")).putExtra("exe", native.getString("exe"))
+                    .putExtra("bundle", path).putExtra("docs", py.callAttr("data_path", path).toString() + "/Documents"), zoom)
+            else
+                startActivity(Intent(this, GameActivity::class.java)
+                    .putExtra("app", path).putExtra("name", name)
+                    .putExtra("realtime", realtime(path)), zoom)
         }
         tile.setOnLongClickListener {
             tile.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -345,7 +351,23 @@ class MainActivity : Activity() {
     private fun gameMenu(name: String, path: String) {
         val where = py.callAttr("data_path", path).toString()
         val rt = realtime(path)
-        Sheets.contextMenu(this, icons[path], name, listOf(
+        val nativeReady = nativeStatus(path)?.getBoolean("ready") == true
+        val nativeChoices = if (nativeReady) listOf(
+            Sheets.Choice(if (runNative(path)) "Run: Native" else "Run: Emulator") {
+                val on = !runNative(path)
+                prefs().edit().putBoolean("native:$path", on).apply()
+                toast(if (on) "$name runs as native code." else "$name runs in the emulator.")
+            },
+            Sheets.Choice("Recompile to Native") { compileNative(name, path) })
+        else listOf(Sheets.Choice("Compile to Native") {
+            Sheets.alert(this, "Compile $name to native code?",
+                "PocketPear turns the game's iPhone code into code for this phone, so it runs at full speed " +
+                    "without the emulator. It takes a few minutes, once; the game's files stay on this phone.\n\n" +
+                    "Not every game works this way yet: the emulator stays available from this menu.",
+                Sheets.Choice("Cancel"),
+                Sheets.Choice("Compile") { compileNative(name, path) })
+        })
+        Sheets.contextMenu(this, icons[path], name, nativeChoices + listOf(
             Sheets.Choice("Add to Home Screen") { addShortcut(name, path) },
             Sheets.Choice(if (rt) "Speed: Real Time" else "Speed: Slow Motion When Behind") {
                 val on = !rt
@@ -371,6 +393,41 @@ class MainActivity : Activity() {
                         refresh()
                     })
             }))
+    }
+
+    private fun runNative(path: String) = prefs().getBoolean("native:$path", true)
+
+    /** The game's native build, if it has one: {"ready", "library", "exe"}. */
+    private fun nativeStatus(path: String): org.json.JSONObject? = try {
+        org.json.JSONObject(nativeBuild.callAttr("status", filesDir.absolutePath, path).toString())
+    } catch (e: Exception) { null }
+
+    private val nativeBuild by lazy { com.chaquo.python.Python.getInstance().getModule("native_build") }
+
+    /** Compile to Native, on a background thread with the banner showing progress. */
+    private fun compileNative(name: String, path: String) {
+        if (busy) { toast("Wait for the current job to finish."); return }
+        busy = true
+        banner.set("Compiling $name", "Starting...", 0); banner.visibility = View.VISIBLE; bannerTap = {}
+        val header = java.io.File(cacheDir, "native-cpu.h")
+        assets.open("native/cpu.h").use { i -> header.outputStream().use { i.copyTo(it) } }
+        Thread {
+            val msg = try {
+                nativeBuild.callAttr("compile_game", filesDir.absolutePath, cacheDir.absolutePath, path,
+                    header.absolutePath, CompileProgress(name)).toString()
+                    .also { prefs().edit().putBoolean("native:$path", true).apply() }
+            } catch (e: Throwable) {
+                "Compiling $name failed: ${e.message}"
+            }
+            ui.post { busy = false; banner.visibility = View.GONE; toast(msg); refresh() }
+        }.start()
+    }
+
+    inner class CompileProgress(private val name: String) {
+        @Suppress("unused")
+        fun onProgress(label: String, pct: Int) {
+            ui.post { banner.set("Compiling $name", label, pct) }
+        }
     }
 
     private fun shortcutId(path: String) = "game:" + java.io.File(path).name

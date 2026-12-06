@@ -29,5 +29,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+        <!-- Compile to Native: a compiled game, also in a process of its own -->
+        <activity
+            android:name=".NativeGameActivity"
+            android:process=":native"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|uiMode"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
     </application>
 </manifest>
