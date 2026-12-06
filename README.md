@@ -1,6 +1,6 @@
 # PocketPear (alpha)
 
-Play old iPhone and iPad games (iOS 6 era) on an Android phone. PocketPear runs a game's own ARM code
+Play old iPhone and iPad games (iOS 6 to iOS 10 era) on an Android phone. PocketPear runs a game's own ARM code
 together with Apple's own system frameworks, taken from a firmware image **you** supply. Only the
 kernel is imitated (BSD system calls, Mach traps and messages), plus the system services an app
 talks to, and OpenGL ES goes to the phone's own GPU.
@@ -15,9 +15,10 @@ Apple Inc. Apple, iPhone, iPad and iOS are trademarks of Apple Inc.
 
 - An Android phone with a 64-bit ARM processor (arm64), Android 8 or later. A recent, fast phone
   helps a lot.
-- **Your own firmware:** the root file system of an iPhone 5 on iOS 6, as a decrypted `.dmg`, a
-  `.zip` of it or of its folder, or split parts (`.001`, `.002`...). PocketPear does not include,
-  download or decrypt any Apple software.
+- **Your own firmware:** the root file system of an iPhone 5 on iOS 6 (6.1.4) or iOS 10.3.4 (build
+  14G61), as a decrypted `.dmg`, a `.zip` of it or of its folder, or split parts (`.001`,
+  `.002`...). PocketPear does not include, download or decrypt any Apple software. iOS 10 runs
+  games made for iOS 7 to 10 that need it; most older games run on either.
 - **Your own games:** decrypted `.ipa` files of games you own.
 
 ## Getting started
@@ -42,12 +43,17 @@ and About.
 
 Games made only for the iPad run as on an iPad 2 (a 1024x768 screen).
 
+Games that steer by tilting read your phone's own tilt: hold the phone the way you want to play
+when a level starts, as many games take that as level. When a game asks you to type (a name,
+for example), your phone's keyboard comes up; tap the game if you put it away too early.
+
 ## Games
 
 Known to reach play on a Galaxy S23: **Wipeout**, **BioShock**, **WWE SmackDown vs. Raw 2010**,
-**Resident Evil: Degeneration**, **N.O.V.A.** and **Putt-Putt Golf HD** (an iPad-only game, run as
-on an iPad 2). Others may start, stop on a missing feature, or
-not start at all. Sound is partly missing.
+**Resident Evil: Degeneration**, **N.O.V.A.**, **Marble Blast Mobile** and **Putt-Putt Golf HD**
+(an iPad-only game, run as on an iPad 2). Wipeout, Resident Evil, WWE, Putt-Putt and Marble Blast
+also run on iOS 10.3.4. Others may start, stop on a missing feature, or not start at all. Sound
+is partly missing.
 
 ## Reporting a problem
 
@@ -146,7 +152,7 @@ Chaquopy (Python 3.13), with Unicorn cross-built for arm64 and the phone's own O
 It is the same emulator as the desktop runs, so it is just as slow: a demo, not yet playable.
 The fast native core (step 4) replaces it later.
 
-- **Firmware**: *Import firmware (.zip)* takes a zip of an iPhone 5 iOS 6 root filesystem
+- **Firmware**: *Import firmware (.zip)* takes a zip of an iPhone 5 iOS 6 or iOS 10.3.4 root filesystem
   (any folder level; it must contain
   `System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7s`). Symlinks are kept.
 - **Games**: *Import game (.ipa)* takes a decrypted `.ipa`. Long-press a game to remove it.
@@ -161,7 +167,7 @@ to `main` (artifact *PocketPear-apk*). Locally: `android/build-unicorn.sh <ndk>`
 
 ### Importing firmware
 
-The firmware button takes the iPhone 5 (iOS 6) root filesystem as you have it: a decrypted
+The firmware button takes the iPhone 5 (iOS 6 or iOS 10.3.4) root filesystem as you have it: a decrypted
 `.dmg` (UDIF, or a bare HFS+ image), a `.zip` holding the `.dmg` or the root folder, or the split
 parts of either (`.001`, `.002`, ...) picked together. The app reads the HFS+ volume itself
 (compressed files and absolute symlinks included), so nothing needs unpacking first. A zipped

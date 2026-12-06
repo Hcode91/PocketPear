@@ -513,7 +513,7 @@ class MainActivity : Activity() {
     /** About: what PocketPear is, the trademark notice and the licences of what it includes. */
     private fun about() {
         Sheets.alert(this, "PocketPear ${version()}",
-            "An alpha: plays iOS 6 iPhone and iPad games on Android with Apple's own frameworks, taken from firmware you supply. " +
+            "An alpha: plays iOS 6 to iOS 10 iPhone and iPad games on Android with Apple's own frameworks, taken from firmware you supply. " +
                 "No Apple software is included.\n\n" +
                 "PocketPear is not affiliated with, endorsed by or connected to Apple Inc. Apple, iPhone, iPad and iOS are trademarks of Apple Inc.\n\n" +
                 "Free software under the GNU GPL, version 2 or later. It includes Unicorn (GPL-2.0), dynarmic (0BSD), Chaquopy (MIT), " +
