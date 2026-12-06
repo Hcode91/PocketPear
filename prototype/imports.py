@@ -174,8 +174,7 @@ class MissingImports:
         """A CFString constant whose value is the symbol's own name, and the variable holding it."""
         isa = getattr(self, 'cfstring_isa', None)
         if isa is None:
-            isa = self.cfstring_isa = next((a for a, n in zip(self.emu.syms.addrs, self.emu.syms.names)
-                                            if n.startswith('___CFConstantStringClassReference (')), 0)
+            isa = self.cfstring_isa = self.emu.syms.fn.get('___CFConstantStringClassReference', 0)
         text = name.lstrip('_').encode()
         cstr = self.alloc(len(text) + 1)
         self.emu.write(cstr, text + b'\0')

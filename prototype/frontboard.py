@@ -41,10 +41,8 @@ class FrontBoard:
         self.calls = None
 
     def install(self, stubs):
-        names = {}
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            names.setdefault(n, a)
-        self.fn = {n.split(' (')[0]: a for n, a in names.items() if ' (' in n}
+        names = self.emu.syms
+        self.fn = self.emu.syms.fn
         a = names.get('-[FBSWorkspace setDelegate:] (FrontBoardServices)')
         need = ['_objc_getClass', '_sel_registerName', '_objc_msgSend', '_CFStringCreateWithCString']
         if a is None or any(n not in self.fn for n in need):

@@ -13,7 +13,34 @@ else holds, release deallocates it exactly as before; for one something else hol
 """
 import struct
 
-from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
+
+def _first_call(text, o, a, thumb):
+    """Target of the first bl/blx within 64 bytes from text[o] (address a), or None. A small
+    decoder of its own: the phone app has no disassembler."""
+    end = min(len(text) - 4, o + 64)
+    while o <= end:
+        if not thumb:
+            w = struct.unpack_from('<I', text, o)[0]
+            imm = (w & 0xffffff) - ((w & 0x800000) << 1)
+            if (w & 0x0f000000) == 0x0b000000 and w >> 28 != 0xf:
+                return a + 8 + imm * 4
+            if (w & 0xfe000000) == 0xfa000000:
+                return a + 8 + imm * 4 + ((w >> 23) & 2)
+            o, a = o + 4, a + 4
+            continue
+        h, h2 = struct.unpack_from('<HH', text, o)
+        if h >> 11 in (0x1d, 0x1e, 0x1f):
+            if (h & 0xf800) == 0xf000 and h2 & 0xc000 == 0xc000:
+                sgn = (h >> 10) & 1
+                i1 = 1 - (((h2 >> 13) & 1) ^ sgn)
+                i2 = 1 - (((h2 >> 11) & 1) ^ sgn)
+                imm = (sgn << 24) | (i1 << 23) | (i2 << 22) | ((h & 0x3ff) << 12) | ((h2 & 0x7ff) << 1)
+                imm -= (imm & (1 << 24)) << 1
+                return a + 4 + imm if h2 & 0x1000 else ((a + 4) & ~3) + imm
+            o, a = o + 4, a + 4
+        else:
+            o, a = o + 2, a + 2
+    return None
 
 
 def _sections(data):
@@ -82,31 +109,33 @@ def fix_direct_dealloc(emu, exe):
     stubs = _stub_names(data, sects, symtab, dysymtab)
     ta, tsz, toff = sects['__text'][:3]
     text = data[toff:toff + tsz]
-    arm, thumb = Cs(CS_ARCH_ARM, CS_MODE_ARM), Cs(CS_ARCH_ARM, CS_MODE_THUMB)
 
     # Every pc-relative load of a literal holding a dealloc selref, with the call it feeds.
     literals = [ta + o for o in range(0, tsz - 3, 4) if struct.unpack_from('<I', text, o)[0] in dealloc]
     fixed = 0
     for lit in literals:
         users = []
-        for md, step, pcadd in ((arm, 4, 8), (thumb, 2, 4)):
-            lo = max(ta, lit - 4096)
-            for a in range(lo, lit, step):
-                o = a - ta
-                ins = next(md.disasm(text[o:o + 4], a), None)
-                if not ins or ins.mnemonic not in ('ldr', 'ldr.w') or '[pc' not in ins.op_str:
-                    continue
-                imm = 0
-                if '#' in ins.op_str:
-                    imm = int(ins.op_str.split('#')[-1].rstrip(']'), 0)
-                if ((a + pcadd) & ~3) + imm != lit:
-                    continue
-                target = None
-                for nxt in md.disasm(text[o:o + 64], a):
-                    if nxt.mnemonic in ('bl', 'blx') and nxt.op_str.startswith('#'):
-                        target = stubs.get(int(nxt.op_str[1:], 0))
-                        break
-                users.append(target)
+        lo = max(ta, lit - 4096)
+        for a in range(lo & ~1, lit, 2):
+            o = a - ta
+            if o + 4 > tsz:
+                break
+            md = None          # 'arm' or 'thumb': a load of this literal at a
+            w = struct.unpack_from('<I', text, o)[0]
+            h, h2 = w & 0xffff, w >> 16
+            # ARM ldr rt, [pc, #+-imm12]
+            if not a & 3 and (w & 0x0f7f0000) == 0x051f0000 and \
+                    a + 8 + ((w & 0xfff) if w & (1 << 23) else -(w & 0xfff)) == lit:
+                md = 'arm'
+            # Thumb ldr rt, [pc, #imm8*4] and ldr.w rt, [pc, #+-imm12]
+            elif (h & 0xf800) == 0x4800 and ((a + 4) & ~3) + (h & 0xff) * 4 == lit:
+                md = 'thumb'
+            elif (h & 0xff7f) == 0xf85f and \
+                    ((a + 4) & ~3) + ((h2 & 0xfff) if h & 0x80 else -(h2 & 0xfff)) == lit:
+                md = 'thumb'
+            if md is None:
+                continue
+            users.append(stubs.get(_first_call(text, o, a, md == 'thumb')))
         if users and all(t == '_objc_msgSend' for t in users):
             emu.write(lit, struct.pack('<I', release))
             fixed += 1

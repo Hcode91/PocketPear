@@ -49,7 +49,7 @@ class AudioQueues:
     # Replaces each AudioQueue function in FUNCS, and the system sound functions, with the Python
     # ones below.
     def install(self, stubs):
-        names = dict(zip(self.emu.syms.names, self.emu.syms.addrs))
+        names = self.emu.syms
         made = 0
         for f in FUNCS:
             a = names.get('_' + f + ' (AudioToolbox)')

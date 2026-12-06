@@ -322,8 +322,9 @@ class GLES:
         """syms: name -> address for OpenGLES.framework; thumb: set of Thumb addresses."""
         from guestcall import InlineCalls
         self.calls = InlineCalls(self.emu, stubs)
-        self.fn = {n.split(' (')[0]: a for n, a in zip(self.emu.syms.names, self.emu.syms.addrs)
-                   if n in ('_objc_msgSend_stret (libobjc.A.dylib)', '_sel_registerName (libobjc.A.dylib)')}
+        self.fn = {n.split(' (')[0]: self.emu.syms[n] for n in
+                   ('_objc_msgSend_stret (libobjc.A.dylib)', '_sel_registerName (libobjc.A.dylib)')
+                   if n in self.emu.syms}
         ES1_NAMES.update(_es1_names())
         made = native = 0
         plain = not os.environ.get('GL_ERRORS') and not os.environ.get('PP_GL_FIRST')

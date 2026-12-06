@@ -44,11 +44,7 @@ class Compositor:
         self.count = 0
         self.ctx = 0
         self.failed = False
-        names = {}
-        for a, n in zip(emu.syms.names, emu.syms.addrs):
-            if ' (' in a:
-                names.setdefault(a.split(' (')[0], n)
-        self.fn = names
+        self.fn = emu.syms.fn
 
     # Checks the CoreGraphics and runtime functions it needs exist, then sets up the screen-sized
     # bitmap the views are drawn into and the strings it will need in guest memory.

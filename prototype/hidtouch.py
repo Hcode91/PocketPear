@@ -26,10 +26,8 @@ class HidTouches:
         self.queue = []             # (stamp, [(slot, x, y, down)], kind) waiting for the main thread
 
     def install(self, stubs):
-        names = {}
-        for n, a in zip(self.emu.syms.names, self.emu.syms.addrs):
-            names.setdefault(n, a)
-        self.fn = {n.split(' (')[0]: a for n, a in names.items() if ' (' in n}
+        names = self.emu.syms
+        self.fn = self.emu.syms.fn
         need = ['_IOHIDEventCreateDigitizerEvent', '_IOHIDEventCreateDigitizerFingerEvent',
                 '_IOHIDEventAppendEvent', '_IOHIDEventSetIntegerValue', '_BKSHIDEventSetDigitizerInfo',
                 '_CFRelease', '_objc_getClass', '_sel_registerName', '_objc_msgSend']

@@ -65,7 +65,7 @@ class DisplayLinks:
 
     # Replaces the CADisplayLink methods in METHODS (QuartzCore) with the Python ones below.
     def install(self, stubs):
-        names = dict(zip(self.emu.syms.names, self.emu.syms.addrs))
+        names = self.emu.syms
         made = 0
         for name, attr in METHODS.items():
             addr = names.get(name + ' (QuartzCore)')

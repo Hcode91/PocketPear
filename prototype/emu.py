@@ -308,8 +308,11 @@ class Emulator:
         # The shared cache is mapped up front, as the kernel's shared region is; dyld asks for
         # it with shared_region_check_np and uses it in place.
         cache_path = self.host_path('/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7s')
+        # mapped copy-on-write rather than read: the iOS 10 cache is 705 MB, and only the pages
+        # the slide fixups below touch get private copies (phones have little memory to spare)
+        import mmap
         with open(cache_path, 'rb') as f:
-            cache = bytearray(f.read())
+            cache = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
         # iOS 10's cache keeps its data pointers chained through slide info; fix them up first,
         # as the kernel does when it maps the cache (cacheslide.py).
         import cacheslide
@@ -320,7 +323,8 @@ class Emulator:
         for i in range(mc):
             addr, size, fileoff, maxp, initp = struct.unpack_from('<QQQII', cache, mo + 32 * i)
             self.map(addr, size)
-            self.write(addr, bytes(cache[fileoff:fileoff + size]))
+            for o in range(0, size, 1 << 24):          # in pieces: no second whole copy
+                self.write(addr + o, cache[fileoff + o:fileoff + min(size, o + (1 << 24))])
             if i == 0:
                 self.shared_cache_base = addr
         print(f'[emu] shared cache mapped at {self.shared_cache_base:#x}')
@@ -333,24 +337,23 @@ class Emulator:
         self.syms.add_macho(dyld.data, self.dyld_slide, image_name='dyld')
         self.syms.finish()
         by_name = {}
-        for a, n in zip(self.syms.addrs, self.syms.names):
-            if '(libsystem_c.dylib)' in n or '(libsystem_pthread.dylib)' in n:   # iOS 10: pthreads
-                by_name.setdefault(n.split(' (')[0], a)
+        for image in ('libsystem_c.dylib', 'libsystem_pthread.dylib'):     # iOS 10: pthreads
+            for n, a in self.syms.in_image(image):
+                by_name.setdefault(n, a)
         from hle import Pthreads, Stubs
         self.hle = Pthreads(self)
         self.stubs = Stubs(self)
         if not os.environ.get('PP_NO_HLE'):
             self.hle.install(by_name)
         gl_syms = {}
-        for a, n in zip(self.syms.addrs, self.syms.names):
-            if n.endswith(' (OpenGLES)'):
-                gl_syms.setdefault(n[:-len(' (OpenGLES)')], a)
+        for n, a in self.syms.in_image('OpenGLES'):
+            gl_syms.setdefault(n, a)
         from gles import GLES
         self.gles = GLES(self)
         self.gles.install(self.stubs, gl_syms)
         self.preset_screen()
         from displaylink import DisplayLinks
-        self.objc_msgsend = next(a for a, n in zip(self.syms.addrs, self.syms.names) if n.startswith('_objc_msgSend (libobjc'))
+        self.objc_msgsend = self.syms['_objc_msgSend (libobjc.A.dylib)']
         self.displaylinks = DisplayLinks(self)
         if not os.environ.get('PP_NO_DISPLAYLINK'):
             self.displaylinks.install(self.stubs)
@@ -485,7 +488,7 @@ class Emulator:
         # UIScreen takes its metrics from CADisplay, which has no display list without a
         # render server. Keep its _bounds (ivar at +8) and _scale (+24) at the iPhone 5's
         # whenever they are read; -[UIScreen bounds] and friends only read those ivars.
-        names = dict(zip(self.syms.names, self.syms.addrs))
+        names = self.syms
         rect_methods = {names.get(m + ' (UIKit)') for m in (
             '-[UIScreen bounds]', '-[UIScreen _boundsInPixels]', '-[UIScreen _realDisplayBounds]',
             '-[UIScreen applicationFrame]', '-[UIScreen _applicationFrameForInterfaceOrientation:]')}
