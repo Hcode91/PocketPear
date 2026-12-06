@@ -373,6 +373,9 @@ class Emulator:
         from accel import Accelerometer
         self.accel = Accelerometer(self)
         self.accel.install(self.stubs)
+        from textinput import TextInput
+        self.textinput = TextInput(self)
+        self.textinput.install(self.stubs)
         from movie import Movies
         self.movies = Movies(self)
         if not os.environ.get('PP_NO_MOVIE'):
@@ -471,7 +474,7 @@ class Emulator:
         """The next thing due from outside the guest: a display link tick or a scripted touch."""
         ds = [d for d in (self.displaylinks.next_due(), self.ui.next_due(), self.kernel.touches.next_due(),
                             self.frontboard.next_due(), self.hidtouch.next_due(),
-                            self.accel.next_due()) if d is not None]
+                            self.accel.next_due(), self.textinput.next_due()) if d is not None]
         return min(ds) if ds else None
 
     def preset_screen(self):
@@ -679,6 +682,7 @@ class Emulator:
             self.frontboard.deliver()
             self.hidtouch.deliver()
             self.accel.deliver()
+            self.textinput.deliver()
             self.kernel.touches.deliver(CLOCK.now())
             t, state = self.sched.pick()
             if t is None and state == 'external':

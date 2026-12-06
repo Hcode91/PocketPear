@@ -195,6 +195,11 @@ class Compositor:
                 hidden = (yield from self.send(w, 'isHidden')) & 0xff
                 if hidden:
                     continue
+                # the iPhone's keyboard lives in a UITextEffectsWindow: the phone's own keyboard
+                # stands in for it (textinput.py), so it isn't drawn (iOS 10's has no keys)
+                effects = yield from self.cls('UITextEffectsWindow')
+                if effects and (yield from self.send(w, 'isKindOfClass:', effects)) & 0xff:
+                    continue
                 layer = yield from self.send(w, 'layer')
                 yield from self.send(layer, 'renderInContext:', self.ctx)
                 drawn += 1

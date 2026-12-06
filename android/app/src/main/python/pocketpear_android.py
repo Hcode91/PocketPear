@@ -384,6 +384,10 @@ def run(files_dir, app_path, listener, realtime=False, turn='auto', detailed_log
         e.movies.sink = movie_event
 
         e.gles.frame_sink = sink
+
+        def keyboard(show):
+            listener.onKeyboard(bool(show))
+        e.textinput.sink = keyboard
         e.run(0)
         listener.onLog(f'[pocketpear] stopped after {frames[0]} frames')
     except BaseException as ex:
@@ -409,6 +413,25 @@ def touches(ids, xs, ys, lifted):
     e = _emu
     if e is not None:
         e.kernel.touches.inject_all(list(ids), list(xs), list(ys), int(lifted))
+
+
+def type_text(text):
+    """Text typed on the phone's keyboard, for the field the game is editing."""
+    e = _emu
+    if e is not None:
+        e.textinput.type_text(str(text))
+
+
+def backspace(count=1):
+    e = _emu
+    if e is not None:
+        e.textinput.backspace(int(count))
+
+
+def enter():
+    e = _emu
+    if e is not None:
+        e.textinput.enter()
 
 
 def tilt(ax, ay, az, rotation):

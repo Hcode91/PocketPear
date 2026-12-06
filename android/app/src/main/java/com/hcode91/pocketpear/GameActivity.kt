@@ -30,6 +30,8 @@ import java.util.concurrent.Executors
 class GameActivity : Activity(), android.hardware.SensorEventListener {
     private val ui = Handler(Looper.getMainLooper())
     private var sensors: android.hardware.SensorManager? = null
+    private lateinit var keyInput: KeyInput
+    private var keyboardWanted = false
     @Volatile private var tiltBusy = false
     private val touches = Executors.newSingleThreadExecutor()
     private lateinit var image: ImageView
@@ -94,6 +96,14 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
             translationZ = 2f
         }
         root.addView(copyButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        // the phone's keyboard, for games that ask for text (the iPhone's isn't drawn)
+        keyInput = KeyInput(this,
+            onText = { t -> touches.execute { py.callAttr("type_text", t) } },
+            onBack = { n -> touches.execute { py.callAttr("backspace", n) } },
+            onEnter = { touches.execute { py.callAttr("enter") } })
+        root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
+        // the keyboard covers the bottom of the game instead of squeezing it
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         setContentView(root)
         val app = intent.getStringExtra("app")
         // a home screen shortcut can outlive its game
@@ -152,6 +162,9 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
 
         @Suppress("unused")
         fun onExit() { ui.post { stopped() } }
+
+        @Suppress("unused")
+        fun onKeyboard(show: Boolean) { ui.post { keyboardWanted = show; keyInput.show(show) } }
     }
 
     /**
@@ -404,6 +417,8 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
         val xs = FloatArray(n) { ((e.getX(it) - ox) / s).coerceIn(0f, frameW - 1f) }
         val ys = FloatArray(n) { ((e.getY(it) - oy) / s).coerceIn(0f, frameH - 1f) }
         touches.execute { py.callAttr("touches", ids, xs, ys, lifted) }
+        // a tap while the game still edits text brings back a keyboard the player put away
+        if (keyboardWanted && e.actionMasked == MotionEvent.ACTION_UP) keyInput.show(true)
     }
 
     companion object {
