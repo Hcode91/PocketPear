@@ -85,7 +85,10 @@ MACH_NAMES = {3: 'mach_absolute_time', 10: 'mach_vm_allocate', 12: 'mach_vm_deal
 # libsystem_kernel stubs the same way); a few numbers changed meaning. Mach traps moved too
 # (pid_for_task 58 -> 46) and gained mach_vm_map.
 BSD_NAMES_10 = dict(BSD_NAMES)
-BSD_NAMES_10.update({int(k): v for k, v in _json.loads(_data('bsdnums10.json')).items()})
+# (the stub names lose their leading underscores: __semwait_signal is read as semwait_signal,
+# so the iOS 6 spelling is kept where the two agree)
+BSD_NAMES_10.update({int(k): v for k, v in _json.loads(_data('bsdnums10.json')).items()
+                     if BSD_NAMES.get(int(k), '').lstrip('_') != v.lstrip('_')})
 MACH_NAMES_10 = {k: v for k, v in MACH_NAMES.items() if k != 58}
 MACH_NAMES_10.update({15: 'mach_vm_map', 25: 'mach_port_destruct', 35: 'semaphore_signal_thread',
                       41: 'mach_port_guard', 42: 'mach_port_unguard', 46: 'pid_for_task',
@@ -470,16 +473,24 @@ class Kernel:
 
     # ---- iOS 10 additions ----
 
-    # getentropy (iOS 10): random bytes, from the same stream /dev/random gives.
     # bsdthread_ctl: QoS changes and overrides for a thread; nothing to schedule differently here.
     def sys_bsdthread_ctl(self):
         self.ret(0)
 
+    # getentropy (iOS 10): random bytes, from the same stream /dev/random gives. Each call goes
+    # on through the stream: corecrypto checks that two reads differ.
     def sys_getentropy(self):
         buf, size = self.args(2)
         import emu as _emu
+        pos = getattr(self, 'entropy_pos', 0)
         with open(_emu._random_file(), 'rb') as f:
-            self.emu.write(buf, f.read(size))
+            f.seek(pos)
+            data = f.read(size)
+            if len(data) < size:            # wrap round the (1 MB) stream
+                f.seek(0)
+                data += f.read(size - len(data))
+        self.entropy_pos = (pos + size) % (1 << 20)
+        self.emu.write(buf, data)
         self.ret(0)
 
     # ulock_wait / ulock_wake (iOS 10): os_unfair_lock and friends block on a word in memory.
@@ -655,6 +666,8 @@ class Kernel:
         elif op == 0x80:                  # WQOPS_SET_EVENT_MANAGER_PRIORITY (iOS 10)
             self.ret(0)
         elif op == 0x20 and self.emu.ios >= 10:   # REQTHREADS: prio is a pthread_priority_t
+            if os.environ.get('PP_WQTRACE'):
+                print(f'[kernel] REQTHREADS {affinity} prio {prio:#x} from t{self.cur.tid}')
             for _ in range(max(1, affinity)):
                 t = self.wq_thread(0, 0x40000 | qos_of_priority(prio) | (0x10000 if prio & 0x80000000 else 0))
                 if self.emu.trace_sys:

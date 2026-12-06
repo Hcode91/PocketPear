@@ -57,6 +57,10 @@ class FrontBoard:
             if t is not None:
                 stubs.replace(t & ~1, lambda: self.uc.reg_write(UC_ARM_REG_R0, 0), t in self.emu.syms.thumb)
         self.calls = GuestCalls(self.emu, stubs)
+        if self.emu.ios >= 10:
+            from webagent import WebAgent
+            self.emu.webagent = WebAgent(self.emu)
+            self.emu.webagent.install(stubs, self.fn)
         page = self.emu.find_free(0x1000)
         self.emu.map(page, 0x1000)
         self.strings, self.strings_end = page + 0x40, page + 0x1000
@@ -149,6 +153,10 @@ class FrontBoard:
             imp, _ = yield (self.fn['_method_getImplementation'], [main])
             yield (self.fn['_method_setImplementation'], [m, imp])
             print('[frontboard] un_applicationBundle answered by mainBundle')
+
+        agent = getattr(self.emu, 'webagent', None)
+        if agent is not None:
+            yield from agent.swizzle(cls, sel)
 
         spec = yield from msg((yield from cls('UIApplicationSceneSpecification')), 'specification')
         settings = yield from msg((yield from msg((yield from cls('UIMutableApplicationSceneSettings')), 'alloc')), 'init')

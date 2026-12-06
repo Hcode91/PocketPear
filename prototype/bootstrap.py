@@ -7,6 +7,8 @@ answered by the stand-ins in services/ when one exists, and as unknown otherwise
 import struct
 
 BOOTSTRAP_UNKNOWN_SERVICE = 1102
+# Services whose clients cope with a failed lookup (MobileGestalt answers from its cache).
+FAILED_XPC_LOOKUPS = {'com.apple.mobilegestalt.xpc'}
 BOOTSTRAP_SERVICE_ACTIVE = 1103
 NDR = struct.pack('<8B', 0, 0, 0, 0, 1, 0, 0, 0)
 MOVE_RECEIVE, MOVE_SEND = 16, 17
@@ -43,8 +45,8 @@ class Bootstrap:
         for n in ('com.apple.assertiond.processinfoservice',):
             self.providers[n] = (lambda n=n: SilentService(kernel, n.split('.')[-2]).port)
         from services.bks import EmptyXpcReplies
-        for n in ('com.apple.ReportCrash.SimulateCrash',):
-            self.providers[n] = (lambda n=n: EmptyXpcReplies(kernel, 'reportcrash').port)
+        for n, label in (('com.apple.ReportCrash.SimulateCrash', 'reportcrash'), ('com.apple.lsd.mapdb', 'lsd')):
+            self.providers[n] = (lambda label=label: EmptyXpcReplies(kernel, label).port)
         from services.carender import RenderServer
         self.providers['com.apple.CARenderServer'] = lambda: RenderServer(kernel).port
 
@@ -89,6 +91,15 @@ class Bootstrap:
             return self.xpc_reply({})
         if routine != 207: print("[launchd] XPC routine", req)
         print(f'[launchd] XPC routine {routine} {name!r} -> {"unknown" if p is None else hex(p)}')
+        if p is None and routine == 804 and name is not None and self.k.emu.ios >= 10 \
+                and name not in FAILED_XPC_LOOKUPS:
+            # A daemon that is not here. iOS 10 frameworks often talk to one over NSXPC with a
+            # synchronous call, and a failed lookup leaves that call waiting for ever; a service
+            # that answers every message with an empty dictionary makes it fail the way a
+            # dropped reply does (NSXPC calls the error handler).
+            from services.bks import EmptyXpcReplies
+            p = self.services[name] = EmptyXpcReplies(self.k, name.split('.')[-1]).port
+            print(f'[launchd] {name!r} is not here; its messages get empty replies')
         if p is None:
             reply = {'error': BOOTSTRAP_UNKNOWN_SERVICE}
         else:

@@ -122,6 +122,11 @@ class MachMsg:
             p = getattr(self.k, 'bootstrap_port', None) or self.k.new_port('bootstrap')
             self.k.bootstrap_port = p
             return ([p], None)
+        if self.emu.ios >= 10:
+            # Others, as a device answers them: the task's own ports, the host, or (for ports
+            # nobody set) MACH_PORT_NULL. libdispatch's manager asks and stops on a failure.
+            special = {1: self.k.task_port, 2: self.k.host_port, 3: self.k.task_port}.get(which, 0)
+            return ([special], None)
         return None
 
     # task_info: TASK_DYLD_INFO tells libSystem where dyld keeps its list of loaded images.

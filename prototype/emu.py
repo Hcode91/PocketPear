@@ -675,6 +675,14 @@ class Emulator:
                 print('[emu] every thread is blocked for ever:')
                 for th in self.sched.threads:
                     print('     ', th)
+                    if th.why.startswith('mach_msg receive on '):
+                        try:
+                            pp = self.kernel.pr.get(int(th.why.rsplit(' ', 1)[1], 16))
+                            if pp is not None and pp.kind == 'set':
+                                print('        set members:', ', '.join(
+                                    f'{m:#x}({len(getattr(self.kernel.pr.get(m), "queue", []))})' for m in sorted(pp.members)))
+                        except (ValueError, AttributeError):
+                            pass
                     if th.ctx is not None and not th.dead:
                         self.uc.context_restore(th.ctx)
                         self.backtrace(12)
@@ -775,6 +783,14 @@ class Emulator:
                 print('[emu] instruction limit reached')
                 for th in self.sched.threads:
                     print('     ', th)
+                    if th.why.startswith('mach_msg receive on '):
+                        try:
+                            pp = self.kernel.pr.get(int(th.why.rsplit(' ', 1)[1], 16))
+                            if pp is not None and pp.kind == 'set':
+                                print('        set members:', ', '.join(
+                                    f'{m:#x}({len(getattr(self.kernel.pr.get(m), "queue", []))})' for m in sorted(pp.members)))
+                        except (ValueError, AttributeError):
+                            pass
                     if th.ctx is not None and not th.dead:
                         self.uc.context_restore(th.ctx)
                         self.backtrace(12)

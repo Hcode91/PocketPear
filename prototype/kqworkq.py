@@ -12,6 +12,7 @@ Here one guest thread plays that worker: it waits (in the scheduler) until the w
 has something ready, then starts at libpthread's _start_wqthread with the events, and parks again
 when it returns. The kqueue itself is kqueue.KQueue, shared with kevent/kevent64.
 """
+import os
 import struct
 
 from unicorn.arm_const import *
@@ -45,7 +46,9 @@ def read_changes(k, changes, n):
     for i in range(n):
         (ident, filt, flags, qos, udata, fflags, xflags, data,
          e0, e1, e2, e3) = struct.unpack(KEVENT_QOS, k.emu.read(changes + i * KEVENT_QOS_SIZE, KEVENT_QOS_SIZE))
-        out.append((ident, filt, flags, fflags, data, udata, (e0, e1)))
+        if os.environ.get('PP_WQTRACE'):
+            print(f'[kq] change ident {ident:#x} filter {filt} flags {flags:#x} qos {qos:#x} fflags {fflags:#x} data {data:#x}')
+        out.append((ident, filt, flags, fflags, data, udata, (e0, e1), qos & 0xffffffff))
     return out
 
 
@@ -53,6 +56,14 @@ def pack_event(ev):
     ident, filt, flags, fflags, data, udata, ext = ev
     return struct.pack(KEVENT_QOS, ident, filt, flags, 0, udata, fflags & 0xffffffff, 0, data,
                        ext[0], ext[1], 0, 0)
+
+
+# sched.block takes a timeout in seconds from now; the kqueue keeps absolute deadlines.
+def rel(deadline):
+    if deadline is None:
+        return None
+    from sched import CLOCK
+    return max(0.0, deadline - CLOCK.now())
 
 
 def install(Kernel):
@@ -64,8 +75,8 @@ def install(Kernel):
 
     def apply_changes(self, kq, changes):
         errors = []
-        for ident, filt, flags, fflags, data, udata, ext in changes:
-            err = kq.change(ident, filt, flags, fflags, data, udata, ext)
+        for ident, filt, flags, fflags, data, udata, ext, qos in changes:
+            err = kq.change(ident, filt, flags, fflags, data, udata, ext, qos)
             if err or flags & EV_RECEIPT:
                 errors.append((ident, filt, flags | EV_ERROR, 0, err, udata, ext))
             if self.emu.trace_sys:
@@ -134,11 +145,14 @@ def install(Kernel):
         t.deadline = kq.next_deadline()
         def complete(timed_out):
             data_out = self.kevent_data_area(t)
-            evs = kq.collect(MAX_EVENTS, data_out)
+            # Events of notes registered for the event manager start the thread as the manager
+            # (libdispatch runs its timers and other manager work only there); the rest after.
+            manager = kq.manager_ready()
+            evs = kq.collect(MAX_EVENTS, data_out, manager=manager)
             if not evs:                     # a timer came due without firing: wait again
-                self.emu.sched.block('workq kevent wait', kq.ready_any, complete, kq.next_deadline())
+                self.emu.sched.block('workq kevent wait', kq.ready_any, complete, rel(kq.next_deadline()))
                 return
-            self.kevent_start(t, evs, data_out[0])
+            self.kevent_start(t, evs, data_out[0], manager)
         t.complete = complete
 
     # Starts the event thread (its registers already restored by the scheduler) at
@@ -149,14 +163,15 @@ def install(Kernel):
         top = t.wq_stack + self.WQ_GUARD + self.WQ_STACK - 0x200
         return [top - KEVENT_DATA_SIZE, KEVENT_DATA_SIZE]
 
-    def kevent_start(self, t, evs, below=None):
+    def kevent_start(self, t, evs, below=None, manager=False):
         base = t.wq_stack
         self_p = base + self.WQ_GUARD + self.WQ_STACK
         top = self_p - 0x200 - KEVENT_DATA_SIZE
         lst = (top - len(evs) * KEVENT_QOS_SIZE) & ~0xf
         for i, ev in enumerate(evs):
             self.emu.write(lst + i * KEVENT_QOS_SIZE, pack_event(ev))
-        flags = WQ_FLAG_THREAD_NEWSPI | WQ_FLAG_THREAD_KEVENT | QOS_CLASS_DEFAULT
+        flags = WQ_FLAG_THREAD_NEWSPI | WQ_FLAG_THREAD_KEVENT
+        flags |= WQ_FLAG_THREAD_EVENT_MANAGER if manager else QOS_CLASS_DEFAULT
         if getattr(t, 'kevent_started', False):
             flags |= WQ_FLAG_THREAD_REUSE
         t.kevent_started = True
@@ -179,7 +194,7 @@ def install(Kernel):
         self.ret(0)
         self.kevent_wait(t)
         complete = t.complete
-        self.emu.sched.block('workq kevent wait', kq.ready_any, complete, kq.next_deadline())
+        self.emu.sched.block('workq kevent wait', kq.ready_any, complete, rel(kq.next_deadline()))
 
     Kernel.workq_kq = workq_kq
     Kernel.apply_changes = apply_changes

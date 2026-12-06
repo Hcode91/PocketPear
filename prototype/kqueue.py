@@ -1,7 +1,10 @@
 """kqueue / kevent / kevent64 over the guest's ports, timers and user events."""
+import os
 import struct
 import time
 from sched import CLOCK
+
+MANAGER_QOS = 0x02000000      # _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG on a work queue note
 
 EVFILT_READ, EVFILT_WRITE, EVFILT_PROC, EVFILT_SIGNAL, EVFILT_TIMER, EVFILT_MACHPORT, EVFILT_USER, EVFILT_VM = -1, -2, -5, -6, -7, -8, -10, -12
 EV_ADD, EV_DELETE, EV_ENABLE, EV_DISABLE, EV_ONESHOT, EV_CLEAR, EV_RECEIPT, EV_DISPATCH = 1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80
@@ -30,7 +33,7 @@ class KQueue:
         self.notes = {}
 
     # ------------------------------------------------------------ registering
-    def change(self, ident, filt, flags, fflags, data, udata, ext):
+    def change(self, ident, filt, flags, fflags, data, udata, ext, qos=None):
         # With EV_UDATA_SPECIFIC (iOS 10's libdispatch) a note is told apart by its udata too, so
         # one port can carry several.
         key = (ident, filt, udata) if flags & EV_UDATA_SPECIFIC else (ident, filt)
@@ -49,6 +52,8 @@ class KQueue:
             kn.flags = flags & (EV_ONESHOT | EV_CLEAR | EV_DISPATCH | EV_UDATA_SPECIFIC)
         kn.udata = udata
         kn.ext = list(ext)
+        if qos is not None and flags & EV_ADD:
+            kn.qos = qos             # a work queue note's QoS: the event manager's flag, or a class
         # A change to an EV_DISPATCH2 (EV_DISPATCH | EV_UDATA_SPECIFIC) note re-arms it, as XNU does.
         if flags & EV_ENABLE or flags & EV_ADD or (flags & 0x180 == 0x180 and not flags & EV_DISABLE):
             kn.enabled = True
@@ -63,6 +68,8 @@ class KQueue:
             if fflags & NOTE_TRIGGER:
                 kn.triggered = True
         elif filt == EVFILT_TIMER:
+            if os.environ.get('PP_KQTIMER'):
+                print(f'[kq] timer ident {ident:#x} flags {flags:#x} fflags {fflags:#x} data {data:#x} now {CLOCK.now():.3f}')
             unit = 1e-3
             if fflags & NOTE_SECONDS: unit = 1
             elif fflags & NOTE_USECONDS: unit = 1e-6
@@ -118,7 +125,11 @@ class KQueue:
         ds = [kn.deadline for kn in self.notes.values() if kn.enabled and kn.filter == EVFILT_TIMER and kn.deadline is not None]
         return min(ds) if ds else None
 
-    def collect(self, nevents, data_out=None):
+    def manager_ready(self):
+        now = CLOCK.now()
+        return any(getattr(kn, 'qos', 0) & MANAGER_QOS and self.check(kn, now) for kn in self.notes.values())
+
+    def collect(self, nevents, data_out=None, manager=None):
         """Events ready now, consuming them as their flags say. data_out, [address, bytes left],
         is where a direct-receive machport knote with no buffer of its own gets its message
         (the kevent_qos data_out area, or a work queue event thread's stack area); it is advanced
@@ -128,6 +139,8 @@ class KQueue:
         for key, kn in list(self.notes.items()):
             if len(out) >= nevents:
                 break
+            if manager is not None and bool(getattr(kn, 'qos', 0) & MANAGER_QOS) != manager:
+                continue
             r = self.check(kn, now)
             if not r:
                 continue
