@@ -81,8 +81,12 @@ jobs:
           path: out/*.apk
 
       # A release: the APK on the releases page, with that version's section of CHANGELOG.md.
+      # Releases come from main only: untested work lives on dev.
+      - name: Refuse a release from another branch
+        if: env.APP_VERSION != '' && github.ref != 'refs/heads/main'
+        run: echo "::error::Releases are made from main. Merge dev into main first, then run the workflow on main." && exit 1
       - name: Publish release
-        if: env.APP_VERSION != ''
+        if: env.APP_VERSION != '' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
