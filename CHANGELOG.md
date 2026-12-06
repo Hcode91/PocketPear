@@ -3,6 +3,42 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
+## Unreleased
+
+**Compile to Native** (experimental)
+- Long-press a game and choose **Compile to Native**. PocketPear translates the game's iPhone code
+  into code for your phone and compiles it there (a few minutes, once), so the game runs at full
+  speed without the emulator. The game's files and the compiled code stay on your phone.
+- The game's menu then switches between **Run: Native** and **Run: Emulator**.
+- First game: Marble Blast Mobile. Others may not work yet: games that use parts of iOS the
+  native player doesn't have yet stop with a message.
+- The APK is larger: it now carries a compiler (clang) for the phone.
+
+## 0.4.0-alpha
+
+**Compile to Native (experimental)**
+- Long-press a game and pick **Compile to Native** to turn its code into a native Android build on
+  your phone, then choose **Run: Native** or **Run: Emulator**. A compiled game runs much faster
+  than in the emulator.
+- Only works for a few games so far: **Marble Blast Mobile** is the one known to work. Games whose
+  code PocketPear can't recompile yet (Putt-Putt Golf HD, Wipeout, Resident Evil: Degeneration,
+  WWE SmackDown vs. Raw 2010) say so and keep running in the emulator.
+- Compiling takes a while (several minutes for Marble Blast) and is done once per game.
+
+**Games**
+- **3D Rollercoaster Rush New York** (iDC Loop New York) reaches its menus, career map and rides.
+  Its menus are no longer squashed: iOS 8+ landscape games now get a landscape screen, and touches
+  follow it.
+- **1 vs 100** reaches its title screen, main menu and name entry. Games' sound (OpenAL) no longer
+  fails to start on iOS 10, and games that ask for the device's identifier get one.
+- Games that make code at run time (block-based callbacks on iOS 10) no longer crash.
+- A game that passes a bad address to the system gets an error back instead of stopping the
+  emulator.
+
+**Speed**
+- Faster OpenGL ES 1 drawing and faster system calls: Marble Blast's menus run about 40% faster on
+  the test machine.
+
 ## 0.3.0-alpha
 
 **iOS 10 firmware**

@@ -181,6 +181,8 @@ class Touches:
         if w < h:                                     # a portrait game
             return x / scale, y / scale
         lx, ly = x / scale, y / scale                 # landscape points
+        if getattr(self.k.emu, 'screen_rotated', False):
+            return lx, ly                             # an iOS 8+ landscape app: UIKit takes them as they are
         # landscape left: asked for, or the app's own interface orientation (the status bar's)
         ui = getattr(self.k.emu, 'ui', None)
         if space == 'frame-left' or self.space == 'frame-left' or getattr(ui, 'orientation', 1) == 4:

@@ -33,7 +33,7 @@ jobs:
           python-version: '3.13'
 
       - name: Tools
-        run: sudo apt-get install -y ninja-build libboost-dev
+        run: sudo apt-get install -y ninja-build libboost-dev patchelf
 
       - name: Unicorn for Android (cached by version)
         uses: actions/cache@v4
@@ -52,6 +52,18 @@ jobs:
 
       - name: Build the CPU core (dynarmic)
         run: android/build-ppcpu.sh "$ANDROID_NDK_LATEST_HOME"
+
+      - name: Compile to Native's parts (cached downloads)
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/build-native/openal-soft
+            android/build-native/termux/debs
+          key: native-deps-1
+
+      # the native player, OpenAL, and clang + lld for the phone
+      - name: Build the native player
+        run: android/build-native.sh "$ANDROID_NDK_LATEST_HOME"
 
       - name: Build APK
         working-directory: android

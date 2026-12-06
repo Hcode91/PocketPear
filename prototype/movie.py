@@ -491,7 +491,7 @@ class Movies:
         self.ret_double(-1.0)
 
     # -dealloc: the player is forgotten, its host playback stopped and its pending notifications
-    # dropped; then its URL is released and NSObject's dealloc runs ([super dealloc]).
+    # dropped; then NSObject's dealloc runs ([super dealloc]). Its URL is kept (see below).
     def m_dealloc(self):
         obj = self.arg(0)
         p = self.players.pop(obj, None)
@@ -506,8 +506,10 @@ class Movies:
             if p.view:
                 yield from self.send(p.view, 'removeFromSuperview')
                 yield from self.send(p.view, 'release')
-            if p.url:
-                yield from self.send(p.url, 'release')
+            # The URL is kept, not released: 1 vs 100 makes its URL from the path
+            # pathForResource:ofType: gives it, then releases that autoreleased path, so by now
+            # the URL's string is freed and releasing the URL would release it again. Keeping one
+            # small NSURL per movie costs nothing.
             # [super dealloc]: NSObject's
             nsobject = yield from self.cls('NSObject')
             s = yield from self.sel('dealloc')

@@ -48,7 +48,15 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging { jniLibs { useLegacyPackaging = true } }
+    // Compile to Native: cpu.h, the header the game's generated code is compiled with
+    sourceSets { getByName("main") { assets.srcDir(layout.buildDirectory.dir("native-abi")) } }
 }
+
+val copyNativeAbi by tasks.registering(Copy::class) {
+    from("../../native/recomp/cpu.h")
+    into(layout.buildDirectory.dir("native-abi/native"))
+}
+tasks.named("preBuild") { dependsOn(copyNativeAbi) }
 
 chaquopy {
     defaultConfig {
@@ -66,6 +74,8 @@ chaquopy {
             srcDir("../../prototype")
             // Unicorn's Python binding, copied in from the Unicorn source by the build (see README).
             srcDir("build/unicorn-python")
+            // Compile to Native: the recompiler
+            srcDir("../../native/recomp")
         }
     }
 }

@@ -165,6 +165,8 @@ class ES1:
         self.tex_formats = {}            # texture name -> base format
         self.tex_automip = set()         # textures with GL_GENERATE_MIPMAP
         self.programs = {}               # state key -> (program, uniform locations)
+        self.hs = {}                     # what the host was last sent (see prepare)
+        self._mvp_cache = None
         self.passthrough = {}
         self.strings = {}
 
@@ -707,12 +709,22 @@ class ES1:
 
     def prepare(self, mode):
         """Before a draw: the program for the current state, its uniforms, and the attribute
-        arrays (or constant values for arrays that are off)."""
+        arrays (or constant values for arrays that are off).
+
+        Every value sent to the host is remembered (per program for uniforms, per context for the
+        attribute state), and only what changed since the last draw is sent again: a menu of a
+        hundred quads otherwise made a few thousand host calls a frame for the same matrices and
+        colours. forget_host_state() drops the record when something else may have used the
+        context (the frame readback and overlay, at each present)."""
         key = self.state_key(mode)
         prog, locs = self.program(key)
         if not prog:
             return False
-        _gl.glUseProgram(prog)
+        hs = self.hs
+        if hs.get('prog') != prog:
+            _gl.glUseProgram(prog)
+            hs['prog'] = prog
+        sent = hs.setdefault(('u', prog), {})
 
         def loc(name):
             l = locs.get(name)
@@ -720,41 +732,56 @@ class ES1:
                 l = locs[name] = _gl.glGetUniformLocation(prog, name.encode())
             return l
 
+        def put(name, fn, value):
+            if sent.get(name) != value:
+                sent[name] = value
+                fn(loc(name), *value)
+
+        def put_mat(name, fn, n, m):
+            if sent.get(name) != m:
+                sent[name] = m
+                fn(loc(name), 1, 0, (ctypes.c_float * n)(*m))
+
         mv, proj = self.top(MODELVIEW), self.top(PROJECTION)
         mat4 = host('glUniformMatrix4fv', 'iibp')
         mat3 = host('glUniformMatrix3fv', 'iibp')
-        mat4(loc('u_mvp'), 1, 0, (ctypes.c_float * 16)(*mul(proj, mv)))
-        mat4(loc('u_mv'), 1, 0, (ctypes.c_float * 16)(*mv))
+        mvp = self._mvp_cache
+        if mvp is None or mvp[0] is not proj or mvp[1] is not mv:
+            mvp = self._mvp_cache = (proj, mv, mul(proj, mv))
+        put_mat('u_mvp', mat4, 16, mvp[2])
+        put_mat('u_mv', mat4, 16, mv)
         lighting, lights, colmat, units, alpha, fog, points, psize_array = key
+        v4 = host('glUniform4f', 'iffff')
+        f1 = host('glUniform1f', 'if')
+        v3 = host('glUniform3f', 'ifff')
         if lighting:
-            mat3(loc('u_nm'), 1, 0, (ctypes.c_float * 9)(*normal_matrix(mv)))
-            v4 = host('glUniform4f', 'iffff')
-            v4(loc('u_ambient'), *self.model_ambient)
+            put_mat('u_nm', mat3, 9, normal_matrix(mv))
+            put('u_ambient', v4, tuple(self.model_ambient))
             for name, p in (('u_ma', 0x1200), ('u_md', 0x1201), ('u_ms', 0x1202), ('u_me', 0x1600)):
-                v4(loc(name), *self.material[p])
-            host('glUniform1f', 'if')(loc('u_shin'), self.shininess)
+                put(name, v4, tuple(self.material[p]))
+            put('u_shin', f1, (self.shininess,))
             for i in lights:
                 L = self.lights[i]
-                v4(loc(f'u_la{i}'), *L.ambient)
-                v4(loc(f'u_ld{i}'), *L.diffuse)
-                v4(loc(f'u_ls{i}'), *L.specular)
-                v4(loc(f'u_lp{i}'), *L.position)
-                host('glUniform3f', 'ifff')(loc(f'u_lsd{i}'), *L.spot_dir)
-                host('glUniform3f', 'ifff')(loc(f'u_latt{i}'), *L.att)
-                host('glUniform2f', 'iff')(loc(f'u_lspot{i}'), L.spot_exp, L.spot_cutoff)
+                put(f'u_la{i}', v4, tuple(L.ambient))
+                put(f'u_ld{i}', v4, tuple(L.diffuse))
+                put(f'u_ls{i}', v4, tuple(L.specular))
+                put(f'u_lp{i}', v4, tuple(L.position))
+                put(f'u_lsd{i}', v3, tuple(L.spot_dir))
+                put(f'u_latt{i}', v3, tuple(L.att))
+                put(f'u_lspot{i}', host('glUniform2f', 'iff'), (L.spot_exp, L.spot_cutoff))
         for k, fmt, env, sprite in units:
             u = self.units[k]
-            mat4(loc(f'u_tm{k}'), 1, 0, (ctypes.c_float * 16)(*u.stack[-1]))
-            host('glUniform1i', 'ii')(loc(f'u_tex{k}'), k)
-            host('glUniform4f', 'iffff')(loc(f'u_envc{k}'), *u.color)
+            put_mat(f'u_tm{k}', mat4, 16, tuple(u.stack[-1]))
+            put(f'u_tex{k}', host('glUniform1i', 'ii'), (k,))
+            put(f'u_envc{k}', v4, tuple(u.color))
         if alpha not in ('true', 'false'):
-            host('glUniform1f', 'if')(loc('u_aref'), self.alpha_ref)
+            put('u_aref', f1, (self.alpha_ref,))
         if fog:
             f = self.fog
-            host('glUniform4f', 'iffff')(loc('u_fogc'), *f['color'])
-            host('glUniform3f', 'ifff')(loc('u_fogp'), f['density'], f['start'], f['end'])
+            put('u_fogc', v4, tuple(f['color']))
+            put('u_fogp', v3, (f['density'], f['start'], f['end']))
         if points and not psize_array:
-            host('glUniform1f', 'if')(loc('u_psize'), self.point_size)
+            put('u_psize', f1, (self.point_size,))
 
         # attributes: arrays that are on come from the game, the others are constants
         g = self.g
@@ -762,15 +789,27 @@ class ES1:
         constants = {A_COLOR: self.color, A_NORMAL: self.normal + (0.0,),
                      A_TC0: self.units[0].coord, A_TC1: self.units[1].coord, A_PSIZE: (self.point_size, 0, 0, 1)}
         attrib4 = host('glVertexAttrib4f', 'uffff')
+        on = hs.setdefault(('on', g.vao), {})
+        values = hs.setdefault('const', {})
         for idx in range(6):
             if idx in enabled:
-                _gl.glEnableVertexAttribArray(idx)
+                if on.get(idx) is not True:
+                    _gl.glEnableVertexAttribArray(idx)
+                    on[idx] = True
             else:
-                _gl.glDisableVertexAttribArray(idx)
+                if on.get(idx) is not False:
+                    _gl.glDisableVertexAttribArray(idx)
+                    on[idx] = False
                 if idx in constants:
-                    attrib4(idx, *constants[idx])
+                    c = tuple(constants[idx])
+                    if values.get(idx) != c:
+                        values[idx] = c
+                        attrib4(idx, *c)
         g.vao_enabled[g.vao] = enabled
         return True
+
+    def forget_host_state(self):
+        self.hs = {}
 
     def glDrawArrays(self):
         if self.prepare(self.a(0)):

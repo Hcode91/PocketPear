@@ -177,6 +177,10 @@ class DynUc:
     def mem_unmap(self, address, size):
         self.L.ppcpu_unmap(self.h, address, size)
 
+    def host_ptr(self, address):
+        """The host address of a guest byte (0 if unmapped)."""
+        return self.L.ppcpu_host(self.h, address & 0xffffffff) or 0
+
     def mem_read(self, address, size):
         buf = ctypes.create_string_buffer(size)
         if self.L.ppcpu_read(self.h, address, buf, size):
@@ -191,7 +195,7 @@ class DynUc:
     # registers
     def reg_read(self, reg):
         i = REGS.get(reg)
-        if i is not None and i < 15 and self.regs is not None:
+        if i is not None and i < 16 and self.regs is not None:     # r0-r14 and pc, in place
             return self.regs[i]
         if i is None:
             if reg not in IGNORED:

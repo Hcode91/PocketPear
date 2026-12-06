@@ -10,7 +10,7 @@ import stat as pystat
 import struct
 import time
 
-from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE
+from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, UcError, UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED
 from unicorn.arm_const import *
 
 CARRY = 1 << 29
@@ -114,7 +114,7 @@ def qos_of_priority(pp):
 
 class Kernel:
     def __init__(self, emu):
-        self.svc_targets = {}      # svc address (| 1 in Thumb) -> Python function, or None
+        self.svc_targets = {}      # svc address -> Python function, or None
         self.emu = emu
         self.uc = emu.uc
         ios10 = getattr(emu, 'ios', 6) >= 10
@@ -212,14 +212,15 @@ class Kernel:
             uc.emu_stop()
             return
         pc = uc.reg_read(UC_ARM_REG_PC)
-        thumb = uc.reg_read(UC_ARM_REG_CPSR) & 0x20
         # What the svc at this address does, worked out once: a replaced guest function (by
-        # index, or one of the HLE pthread functions) or a real system call (None).
-        key = pc | (1 if thumb else 0)
-        target = self.svc_targets.get(key, False)
+        # index, or one of the HLE pthread functions) or a real system call (None). Keyed by
+        # address alone (an svc is either ARM or Thumb code), so the CPSR is read only the first
+        # time: every GL call of an OpenGL ES 1 game comes through here.
+        target = self.svc_targets.get(pc, False)
         if target is False:
+            thumb = uc.reg_read(UC_ARM_REG_CPSR) & 0x20
             target = self.svc_target(pc, thumb)
-            self.svc_targets[key] = target
+            self.svc_targets[pc] = target
         if target is not None:
             if self.call_counts is not None:
                 self.call_counts[getattr(target, '__name__', str(target))] += 1
@@ -267,10 +268,21 @@ class Kernel:
                 nm = self.bsd_names.get(n, '') if n > 0 else self.mach_names.get(-n, '')
                 err = ' ERR' if n > 0 and uc.reg_read(UC_ARM_REG_CPSR) & CARRY else ''
                 print(f'[sys] t{self.cur.tid} {n} {nm}{getattr(self, "_last", (0, []))[1]} -> {uc.reg_read(UC_ARM_REG_R0):#x}{err}')
+        except UcError as e:
+            if num <= 0 or e.errno not in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED):
+                raise
+            # A BSD call given a bad pointer (open(NULL) when a game's file is missing from its
+            # bundle): the real kernel answers EFAULT and the game carries on.
+            print(f'[kernel] call {self.bsd_names.get(num, num)} given a bad pointer: EFAULT')
+            self.ret(14, True)
         except Exception as e:
             import traceback
             traceback.print_exc()
             print(f'[kernel] host exception in call {num}: {e}')
+            try:
+                self.emu.backtrace()
+            except Exception:
+                pass
             self.exited = -1
             uc.emu_stop()
 

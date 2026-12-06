@@ -12,6 +12,9 @@ PocketPear as a whole is distributed under the GNU General Public License, versi
 | NumPy | BSD-3-Clause | https://github.com/numpy/numpy |
 | Pillow | HPND (MIT-CMU) | https://github.com/python-pillow/Pillow |
 | AndroidX / Kotlin standard library | Apache-2.0 | https://developer.android.com, https://kotlinlang.org |
+| clang and lld (LLVM), Termux's Android builds, for Compile to Native | Apache-2.0 WITH LLVM-exception | https://github.com/llvm/llvm-project, https://github.com/termux/termux-packages |
+| libc++, zlib, zstd, libxml2, libffi, libiconv (needed by clang, from Termux) | Apache-2.0 WITH LLVM-exception, Zlib, BSD-3-Clause, MIT, MIT, LGPL-2.1 | https://github.com/termux/termux-packages |
+| OpenAL Soft 1.24.1 (a shared library) | LGPL-2.0-or-later | https://github.com/kcat/openal-soft |
 
 dynarmic's own bundled libraries (fmt, mcl, oaknut and others) keep their licences, as listed in
 its source.
