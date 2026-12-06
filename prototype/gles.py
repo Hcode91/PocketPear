@@ -1118,9 +1118,14 @@ class GLES:
             blob += data + bytes((-len(data)) % 4)
             layout.append((idx, size, typ, norm, st, off - first * st if False else off))
         _gl.glBufferData(GL_ARRAY_BUFFER, len(blob), blob, 0x88E0)       # GL_STREAM_DRAW
+        # the copied data starts at element `first`. When every enabled array was copied the draw
+        # starts at 0 (an offset of off - first * stride is below the buffer, which drivers
+        # reject: Marble Blast's text lost every glyph after the first). With some arrays in the
+        # game's own buffers the draw keeps `first`, and the copies are offset to match.
+        self.client_first0 = all(i in self.attribs for i in enabled)
+        shift = 0 if self.client_first0 else first
         for idx, size, typ, norm, st, off in layout:
-            # the copied data starts at element `first`
-            _gl.glVertexAttribPointer(idx, size, typ, norm, st, ctypes.c_void_p(off - first * st))
+            _gl.glVertexAttribPointer(idx, size, typ, norm, st, ctypes.c_void_p(off - shift * st))
         return vbo
 
     def finish_client_arrays(self, vbo):
@@ -1134,7 +1139,7 @@ class GLES:
         self.draws += 1
         self.client_draws += bool(self.attribs)
         vbo = self.upload_client_arrays(first, count)
-        _gl.glDrawArrays(mode, first, count)
+        _gl.glDrawArrays(mode, 0 if vbo is not None and self.client_first0 else first, count)
         self.finish_client_arrays(vbo)
 
     # Debug aid (PP_GL_EMPTYTEX): reports draws that sample a texture whose storage was never given
