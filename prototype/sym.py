@@ -53,11 +53,11 @@ class Symbols:
                         ro = read32(c + 16) & ~3
                         name = read_cstr(read32(ro + 16))
                         mlist = read32(ro + 20)
+                        if not mlist:
+                            continue
+                        entsize, count = read32(mlist) & ~3, read32(mlist + 4)
                     except Exception:
                         continue
-                    if not mlist:
-                        continue
-                    entsize, count = read32(mlist) & ~3, read32(mlist + 4)
                     if entsize != 12 or count > 10000:
                         continue
                     for j in range(count):
@@ -121,7 +121,10 @@ class Symbols:
                         if fo is None:
                             raise ValueError(a)
                         return cache[fo:cache.find(b'\0', fo)].decode('utf-8', 'replace')
-                    self.add_objc(r32, rstr, secs, path.rsplit('/', 1)[-1])
+                    try:                    # names for logs only: never stop the game over them
+                        self.add_objc(r32, rstr, secs, path.rsplit('/', 1)[-1])
+                    except Exception as e:
+                        print(f'[sym] skipped Objective-C names in {path}: {e!r}')
 
     def finish(self):
         order = sorted(range(len(self.addrs)), key=self.addrs.__getitem__)
