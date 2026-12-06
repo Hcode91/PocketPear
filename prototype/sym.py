@@ -18,6 +18,11 @@ class Symbols:
         o = file_base + 28
         for _ in range(ncmds):
             cmd, size = struct.unpack_from('<II', data, o)
+            if cmd in (0x22, 0x80000022):   # LC_DYLD_INFO: the export trie names what the image
+                # exports; iOS 10 re-exports some (memcpy, memset...) only there, not in its symtab
+                eoff, esize = struct.unpack_from('<II', data, o + 40)
+                if eoff and esize:
+                    self.defined.update(export_names(data, eoff, esize))
             if cmd == 2:   # LC_SYMTAB
                 symoff, nsyms, stroff, strsize = struct.unpack_from('<4I', data, o + 8)
                 for i in range(nsyms):
@@ -137,3 +142,32 @@ class Symbols:
         if i < 0:
             return f'{addr:#x}'
         return f'{self.names[i]}+{addr - self.addrs[i]:#x}'
+
+def export_names(data, start, size):
+    """Every name in a Mach-O export trie (data[start:start + size])."""
+    def uleb(p):
+        v = sh = 0
+        while True:
+            b = data[p]; p += 1
+            v |= (b & 0x7f) << sh; sh += 7
+            if b < 0x80:
+                return v, p
+    out, stack = [], [(0, '')]
+    seen = set()
+    while stack:
+        off, prefix = stack.pop()
+        if off in seen or off >= size:
+            continue
+        seen.add(off)
+        p = start + off
+        term, p = uleb(p)
+        if term:
+            out.append(prefix)
+        p += term
+        n = data[p]; p += 1
+        for _ in range(n):
+            e = data.index(0, p)
+            edge = bytes(data[p:e]).decode('utf-8', 'replace')
+            child, p = uleb(e + 1)
+            stack.append((child, prefix + edge))
+    return out

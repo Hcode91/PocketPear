@@ -158,6 +158,20 @@ class MachMsg:
         self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
         return struct.pack('<iI', KERN_SUCCESS, a)
 
+    # mach_vm_map (iOS 10): as vm_map, with 64-bit address, size and mask.
+    def mig_mach_vm_map(self, body, port):
+        address, size, mask = struct.unpack_from('<QQQ', body, 24)
+        flags, = struct.unpack_from('<I', body, 48)
+        if flags & 1 or not address:            # VM_FLAGS_ANYWHERE
+            align = max(4096, (mask + 1) if mask else 4096)
+            a = self.emu.find_free(size + align)
+            a = (a + align - 1) & ~(align - 1)
+        else:
+            a = address
+        self.emu.map(a, size)
+        self.emu.write(a, bytes((size + 0xfff) & ~0xfff))
+        return struct.pack('<iQ', KERN_SUCCESS, a)
+
     # mach_ports_lookup: the task's registered ports, all null here.
     def mig_mach_ports_lookup(self, body, port):
         # The ports launchd registered for the task: an out-of-line array of three, all null.

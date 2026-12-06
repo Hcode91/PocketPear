@@ -22,6 +22,7 @@ PAGE = 0x1000
 STACK_TOP = 0x2f000000
 STACK_SIZE = 0x100000 * 8
 COMMPAGE = 0xffff1000      # iOS 6 ARM commpage base
+COMMPAGE_IOS10 = 0xffff4000   # where 32-bit iOS 9 and later keep it
 
 def align_down(x): return x & ~(PAGE - 1)
 def align_up(x): return (x + PAGE - 1) & ~(PAGE - 1)
@@ -80,6 +81,15 @@ class Emulator:
         self.rootfs = os.path.realpath(rootfs)
         self.app_dir = os.path.realpath(app_dir)    # a symlinked bundle would show the host path to lstat
         self.app_guest = CONTAINER + '/' + os.path.basename(self.app_dir)
+        # The firmware's iOS version (6 for 6.1.4, 10 for 10.3.4): a few kernel interfaces differ.
+        import plistlib as _pl
+        try:
+            ver = _pl.load(open(os.path.join(self.rootfs, 'System/Library/CoreServices/SystemVersion.plist'), 'rb'))['ProductVersion']
+        except Exception:
+            ver = '6.1.4'
+        self.ios_version = tuple(int(x) for x in ver.split('.') if x.isdigit())
+        self.ios = self.ios_version[0]
+        print(f'[emu] firmware iOS {ver}')
         # The app's data container: Documents, Library and tmp live on the host, per app.
         name = os.path.basename(self.app_dir).rsplit('.', 1)[0]
         import plistlib
@@ -113,6 +123,7 @@ class Emulator:
         self.uc = make_cpu()
         self.mapped = []                      # (start, end) host bookkeeping for mmap
         self.next_mmap = 0x40000000           # anonymous mmap region search start
+        self.stack_top = 0x19000000 if self.ios >= 9 else STACK_TOP   # see setup()
         self.trace_sys = bool(os.environ.get('TRACE_SYS'))
         self.trace = os.environ.get('TRACE')
         from kernel import Kernel
@@ -277,34 +288,46 @@ class Emulator:
         exe = MachO(open(exe_host, 'rb').read())
         self.load_segments(exe)
         dyld = MachO(open(self.host_path(exe.dylinker), 'rb').read())
-        self.load_segments(dyld)
+        # iOS 6's dyld asks for 0x2fe00000; later ones (iOS 9 and up) are linked at 0 and the kernel
+        # slides them, so they don't sit on the app's own pages. They rebase themselves from where
+        # they find their own header.
+        dyld_text = next(va for n, va, vs, fo, fs, ip in dyld.segments if n == '__TEXT')
+        # iOS 10's shared cache covers 0x1a000000-0x3cab0000, over where iOS 6 keeps dyld and the
+        # main stack, so both go just below it there.
+        self.dyld_slide = 0x19e00000 if dyld_text == 0 else 0
+        self.load_segments(dyld, self.dyld_slide)
         exe_mh = next(va for n, va, vs, fo, fs, ip in exe.segments if n == '__TEXT')
 
         # The shared cache is mapped up front, as the kernel's shared region is; dyld asks for
         # it with shared_region_check_np and uses it in place.
         cache_path = self.host_path('/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7s')
         with open(cache_path, 'rb') as f:
-            head = f.read(0x1000)
-            mo, mc = struct.unpack_from('<II', head, 16)
-            for i in range(mc):
-                addr, size, fileoff, maxp, initp = struct.unpack_from('<QQQII', head, mo + 32 * i)
-                self.map(addr, size)
-                f.seek(fileoff)
-                self.write(addr, f.read(size))
-                if i == 0:
-                    self.shared_cache_base = addr
+            cache = bytearray(f.read())
+        # iOS 10's cache keeps its data pointers chained through slide info; fix them up first,
+        # as the kernel does when it maps the cache (cacheslide.py).
+        import cacheslide
+        fixed = cacheslide.apply(cache)
+        if fixed:
+            print(f'[emu] shared cache: {fixed} pointers fixed up (slide info v2)')
+        mo, mc = struct.unpack_from('<II', cache, 16)
+        for i in range(mc):
+            addr, size, fileoff, maxp, initp = struct.unpack_from('<QQQII', cache, mo + 32 * i)
+            self.map(addr, size)
+            self.write(addr, bytes(cache[fileoff:fileoff + size]))
+            if i == 0:
+                self.shared_cache_base = addr
         print(f'[emu] shared cache mapped at {self.shared_cache_base:#x}')
         from sym import Symbols
         self.syms = Symbols()
-        with open(cache_path, 'rb') as f:
-            self.syms.add_cache(f.read())
+        self.syms.add_cache(cache)
+        del cache
         system_defined = set(self.syms.defined)
         self.syms.add_macho(exe.data, image_name='app')
-        self.syms.add_macho(dyld.data, image_name='dyld')
+        self.syms.add_macho(dyld.data, self.dyld_slide, image_name='dyld')
         self.syms.finish()
         by_name = {}
         for a, n in zip(self.syms.addrs, self.syms.names):
-            if '(libsystem_c.dylib)' in n:
+            if '(libsystem_c.dylib)' in n or '(libsystem_pthread.dylib)' in n:   # iOS 10: pthreads
                 by_name.setdefault(n.split(' (')[0], a)
         from hle import Pthreads, Stubs
         self.hle = Pthreads(self)
@@ -352,8 +375,11 @@ class Emulator:
             self.keychain.install(self.stubs)
         print(f'[emu] {len(self.syms.addrs)} symbols')
 
-        # commpage
-        self.map(COMMPAGE, PAGE, UC_PROT_READ)
+        # commpage (iOS 6 at 0xffff1000; iOS 9 and later at 0xffff4000, with the kernel's page
+        # shift at +0x37 and the user page shift at +0x24)
+        commpage = COMMPAGE_IOS10 if self.ios >= 9 else COMMPAGE
+        self.commpage = commpage
+        self.map(commpage, PAGE, UC_PROT_READ)
         cp = bytearray(PAGE)
         cp[0:16] = b'commpage 32-bit\0'
         struct.pack_into('<H', cp, 0x1e, 3)          # version
@@ -362,11 +388,16 @@ class Emulator:
         struct.pack_into('<H', cp, 0x26, 64)         # cache line size
         cp[0x34] = cp[0x35] = cp[0x36] = 2           # active, physical and logical CPUs
         struct.pack_into('<Q', cp, 0x38, 1 << 30)    # memory size (1 GB, as an iPhone 5)
-        self.write(COMMPAGE, cp)
+        if self.ios >= 9:
+            struct.pack_into('<H', cp, 0x1e, 13)     # version
+            cp[0x24] = cp[0x25] = 12                 # user page shift (32- and 64-bit): 4 KB pages
+            cp[0x37] = 12                            # kernel page shift
+        self.write(commpage, cp)
 
         # stack: mach_header, argc, argv, 0, envp, 0, apple, 0, strings
-        self.map(STACK_TOP - STACK_SIZE, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE)
-        strings_area = STACK_TOP - 0x4000
+        stack_top = self.stack_top
+        self.map(stack_top - STACK_SIZE, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE)
+        strings_area = stack_top - 0x4000
         cursor = strings_area
         def put(s):
             nonlocal cursor
@@ -387,17 +418,17 @@ class Emulator:
         # enable VFP/NEON
         self.uc.reg_write(UC_ARM_REG_C1_C0_2, self.uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xf << 20))
         self.uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
-        self.entry = dyld.entry
+        self.entry = dyld.entry + self.dyld_slide
         self.uc.hook_add(UC_HOOK_INTR, self.kernel.on_interrupt)
         self.uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.on_unmapped)
         from unicorn import UC_HOOK_MEM_READ
         self.commpage_reads = set()
         def on_cp(uc, access, address, size, value, data):
-            off = address - COMMPAGE
+            off = address - commpage
             if off not in self.commpage_reads:
                 self.commpage_reads.add(off)
                 print(f'[commpage] read +{off:#x} ({size}) from {self.syms.name(uc.reg_read(UC_ARM_REG_PC))}')
-        self.uc.hook_add(UC_HOOK_MEM_READ, on_cp, begin=COMMPAGE, end=COMMPAGE + PAGE - 1)
+        self.uc.hook_add(UC_HOOK_MEM_READ, on_cp, begin=commpage, end=commpage + PAGE - 1)
         if os.environ.get('WATCH'):
             from unicorn import UC_HOOK_MEM_WRITE
             wa = int(os.environ['WATCH'], 16)
@@ -412,7 +443,7 @@ class Emulator:
         for b in filter(None, os.environ.get('BREAK', '').split(',')):
             a = int(b, 16)
             self.uc.hook_add(UC_HOOK_CODE, self.on_break, begin=a, end=a)
-        print(f'[emu] exe {exe_host} at {exe_mh:#x}, dyld entry {dyld.entry:#x}, sp {sp:#x}')
+        print(f'[emu] exe {exe_host} at {exe_mh:#x}, dyld entry {self.entry:#x}, sp {sp:#x}')
 
     def next_external(self):
         """The next thing due from outside the guest: a display link tick or a scripted touch."""
