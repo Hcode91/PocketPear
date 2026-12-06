@@ -44,7 +44,35 @@ C = {'i': ctypes.c_int, 'u': ctypes.c_uint, 'f': ctypes.c_float, 'b': ctypes.c_u
 # A ctypes function for a host GL call. args/ret use the one-letter type codes of C (i int, u
 # unsigned, f float, p pointer...). Extension functions the GL library does not export by name are
 # looked up through eglGetProcAddress. Returns None when the host has no such function.
+_HOST = {}
+
+
+def interleaved_block(attribs, enabled, ptr, stride):
+    """For an attribute in an interleaved array (several enabled attributes with this stride
+    whose pointers lie within one stride of each other): the block (start, length of one vertex)
+    covering all of them, else None."""
+    group = [(p, size * TYPE_SIZES.get(typ, 4)) for i, (size, typ, norm, st, p) in attribs.items()
+             if i in enabled and st == stride and abs(p - ptr) < stride]
+    if len(group) < 2:
+        return None
+    lo = min(p for p, _ in group)
+    hi = max(p + e for p, e in group)
+    if hi - lo > stride:
+        return None
+    return lo, hi - lo
+
+
+# A host GL function with its C signature, made once per (name, signature): setting argtypes on
+# each call cost more than the call itself in ES 1 games' per-draw uniform uploads.
 def host(name, args, ret='v'):
+    key = (name, args, ret)
+    fn = _HOST.get(key)
+    if fn is None:
+        fn = _HOST[key] = _make_host(name, args, ret)
+    return fn
+
+
+def _make_host(name, args, ret='v'):
     fn = getattr(_gl, name, None)
     if fn is None:
         a = _egl.eglGetProcAddress(name.encode())
@@ -163,6 +191,7 @@ class GLES:
         self.vao = 0
         self.vao_attribs = {0: {}}
         self.vao_enabled = {0: set()}
+        self.stream_vbos = {}         # host context -> the buffer client arrays are copied into
         self.empty_textures = set()   # PP_GL_EMPTYTEX: textures given storage but no pixels
         self.shader_sources = {}     # shader name -> the source given to the host
         self.texture_targets = {}    # texture name -> the target it was bound to
@@ -311,6 +340,7 @@ class GLES:
             self.ctx_state[self.host_guest] = (self.vao, self.vao_attribs, self.vao_enabled)
             self.vao, self.vao_attribs, self.vao_enabled = self.ctx_state.get(guest_ctx, (0, {0: {}}, {0: set()}))
             self.host_guest = guest_ctx
+            self.es1.forget_host_state()       # what was sent belongs to the other context
         self.host_tid = self.emu.sched.cur.tid if getattr(self.emu, 'sched', None) else None
         ctx = self.contexts.get(guest_ctx, (None,))[0] if guest_ctx else None
         surf = ctypes.c_void_p(self.surface) if self.surface and ctx else None
@@ -561,6 +591,7 @@ class GLES:
     # back a game that presents far more than sixty frames a second (vsync).
     def eagl_present(self):
         guest, _cmd, target = self.args(3)
+        self.es1.forget_host_state()       # the readback and overlay below use the context too
         self.frame += 1
         self.last_present = time.time()
         every = int(os.environ.get('PP_FRAME_EVERY', 30))
@@ -1101,10 +1132,14 @@ class GLES:
         temporary host buffer and point the attribute at it."""
         if not any(i in self.vao_enabled.get(self.vao, ()) for i in self.attribs):
             return None
-        vbo = ctypes.c_uint()
-        _gl.glGenBuffers(1, ctypes.byref(vbo))
+        # one buffer per context, refilled for each draw (glBufferData orphans the old contents):
+        # making and deleting a buffer for every draw is slow in phone GPU drivers
+        vbo = self.stream_vbos.get(self.host_guest)
+        if vbo is None:
+            vbo = self.stream_vbos[self.host_guest] = ctypes.c_uint()
+            _gl.glGenBuffers(1, ctypes.byref(vbo))
         _gl.glBindBuffer(GL_ARRAY_BUFFER, vbo)
-        blob = b''
+        parts, size_so_far, copied = [], 0, {}
         layout = []
         enabled = self.vao_enabled.get(self.vao, set())
         for idx, (size, typ, norm, stride, ptr) in self.attribs.items():
@@ -1113,11 +1148,42 @@ class GLES:
             elem = size * TYPE_SIZES.get(typ, 4)
             st = stride or elem
             start = ptr + first * st
-            data = self.read(start, st * (count - 1) + elem) if count else b''
-            off = len(blob)
-            blob += data + bytes((-len(data)) % 4)
-            layout.append((idx, size, typ, norm, st, off - first * st if False else off))
-        _gl.glBufferData(GL_ARRAY_BUFFER, len(blob), blob, 0x88E0)       # GL_STREAM_DRAW
+            n = st * (count - 1) + elem if count else 0
+            # interleaved arrays share one block of guest memory: copy it once and point every
+            # attribute into the copy
+            for (b0, bn), boff in copied.items():
+                if b0 <= start and start + n <= b0 + bn:
+                    off = boff + (start - b0)
+                    break
+            else:
+                if st == elem or not interleaved_block(self.attribs, enabled, ptr, st):
+                    b0, bn = start, n
+                else:
+                    b0, bn = interleaved_block(self.attribs, enabled, ptr, st)
+                    b0 += first * st
+                    bn += st * (count - 1) if count else 0
+                boff = size_so_far
+                parts.append((b0, bn, boff))
+                size_so_far += bn + (-bn) % 4
+                copied[(b0, bn)] = boff
+                off = boff + (start - b0)
+            layout.append((idx, size, typ, norm, st, off))
+        # the blocks go to the buffer straight from guest memory when the CPU core can say where
+        # it lies on the host (no copy through Python); otherwise they are read out first
+        if len(parts) == 1:
+            b0, bn, _ = parts[0]
+            src = self.host_span(b0, bn) if count else None
+            _gl.glBufferData(GL_ARRAY_BUFFER, ctypes.c_ssize_t(bn),
+                             src if src is not None else (self.read(b0, bn) if count else None),
+                             0x88E0)       # GL_STREAM_DRAW
+        else:
+            _gl.glBufferData(GL_ARRAY_BUFFER, ctypes.c_ssize_t(size_so_far), None, 0x88E0)
+            for b0, bn, boff in parts:
+                if bn <= 0:
+                    continue
+                src = self.host_span(b0, bn)
+                _gl.glBufferSubData(GL_ARRAY_BUFFER, ctypes.c_ssize_t(boff), ctypes.c_ssize_t(bn),
+                                    src if src is not None else self.read(b0, bn))
         # the copied data starts at element `first`. When every enabled array was copied the draw
         # starts at 0 (an offset of off - first * stride is below the buffer, which drivers
         # reject: Marble Blast's text lost every glyph after the first). With some arrays in the
@@ -1128,11 +1194,21 @@ class GLES:
             _gl.glVertexAttribPointer(idx, size, typ, norm, st, ctypes.c_void_p(off - shift * st))
         return vbo
 
+    def host_span(self, a, n):
+        """Where n bytes of guest memory at a lie in host memory, if the CPU core keeps them in
+        one piece there (a ctypes pointer to hand GL), else None."""
+        hp = getattr(self.uc, 'host_ptr', None)
+        if hp is None or n <= 0:
+            return None
+        p0, p1 = hp(a), hp(a + n - 1)
+        if not p0 or not p1 or p1 - p0 != n - 1:
+            return None
+        return ctypes.c_void_p(p0)
+
     def finish_client_arrays(self, vbo):
         if vbo is None:
             return
         _gl.glBindBuffer(GL_ARRAY_BUFFER, 0)
-        _gl.glDeleteBuffers(1, ctypes.byref(vbo))
 
     def glDrawArrays(self):
         mode, first, count = self.args(3)

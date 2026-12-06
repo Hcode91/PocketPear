@@ -114,7 +114,7 @@ def qos_of_priority(pp):
 
 class Kernel:
     def __init__(self, emu):
-        self.svc_targets = {}      # svc address (| 1 in Thumb) -> Python function, or None
+        self.svc_targets = {}      # svc address -> Python function, or None
         self.emu = emu
         self.uc = emu.uc
         ios10 = getattr(emu, 'ios', 6) >= 10
@@ -212,14 +212,15 @@ class Kernel:
             uc.emu_stop()
             return
         pc = uc.reg_read(UC_ARM_REG_PC)
-        thumb = uc.reg_read(UC_ARM_REG_CPSR) & 0x20
         # What the svc at this address does, worked out once: a replaced guest function (by
-        # index, or one of the HLE pthread functions) or a real system call (None).
-        key = pc | (1 if thumb else 0)
-        target = self.svc_targets.get(key, False)
+        # index, or one of the HLE pthread functions) or a real system call (None). Keyed by
+        # address alone (an svc is either ARM or Thumb code), so the CPSR is read only the first
+        # time: every GL call of an OpenGL ES 1 game comes through here.
+        target = self.svc_targets.get(pc, False)
         if target is False:
+            thumb = uc.reg_read(UC_ARM_REG_CPSR) & 0x20
             target = self.svc_target(pc, thumb)
-            self.svc_targets[key] = target
+            self.svc_targets[pc] = target
         if target is not None:
             if self.call_counts is not None:
                 self.call_counts[getattr(target, '__name__', str(target))] += 1
