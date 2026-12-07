@@ -48,15 +48,29 @@ static void view_set_frame(View *s, Rect r) {
     s->bounds.w = r.w; s->bounds.h = r.h;
 }
 
-NM(v_init_with_frame) {
-    uint32_t self = SELF;
-    Rect r = {argf(c, 2), argf(c, 3), argf(c, 4), argf(c, 5)};
+static void view_init(CPU *c, uint32_t self, Rect r) {
     View *s = view_of(self);
     view_set_frame(s, r);
     uint32_t lc = objc_send(c, object_class(self), S("layerClass"), 0);
     if (!lc) lc = cls_layer;
     s->layer = objc_send(c, objc_send(c, lc, S("alloc"), 0), S("init"), 0);
     if (s->layer) ST32(s->layer + 8, self);
+}
+NM(v_init_with_frame) {
+    uint32_t self = SELF;
+    view_init(c, self, (Rect){argf(c, 2), argf(c, 3), argf(c, 4), argf(c, 5)});
+    c->r[0] = self;
+}
+/* a view in a .nib (nib.c): its frame and subviews come from the file */
+int nib_frame(float r[4]);
+void nib_view_finish(CPU *c, uint32_t view);
+uint32_t nib_view_of_controller(CPU *c);
+NM(v_init_with_coder) {
+    uint32_t self = SELF;
+    float f[4] = {0, 0, (float)ui_width, (float)ui_height};
+    nib_frame(f);
+    view_init(c, self, (Rect){f[0], f[1], f[2], f[3]});
+    nib_view_finish(c, self);
     c->r[0] = self;
 }
 NM(v_init) { uint32_t self = SELF; c->r[0] = objc_send(c, self, S("initWithFrame:"), 4, 0, 0, 0, 0); }
@@ -131,6 +145,11 @@ NM(vc_view) {
     uint32_t self = SELF; VC *v = vc_of(self);
     if (!v->view) { objc_send(c, self, S("loadView"), 0); }
     c->r[0] = v->view;
+}
+NM(vc_init_coder) {
+    uint32_t self = SELF, view = nib_view_of_controller(c);
+    if (view) { obj_retain(view); vc_of(self)->view = view; }
+    c->r[0] = self;
 }
 NM(vc_set_view) { uint32_t self = SELF; VC *v = vc_of(self); if (c->r[2]) obj_retain(c->r[2]); v->view = c->r[2]; (void)self; }
 void nib_load_text_entry(CPU *c, uint32_t owner);
@@ -322,10 +341,16 @@ IMP(_UIApplicationMain) {
     ui_app = objc_alloc(objc_class("UIApplication"));
     uint32_t dcls = dname ? objc_class(ns_cstr(dname)) : 0;
     rt_log("[ui] UIApplicationMain, delegate %s", dcls ? class_name(dcls) : "(none)");
+    pool_push();
     if (dcls) {
         app_state.delegate = objc_send(c, objc_alloc(dcls), S("init"), 0);
+    } else {
+        /* the delegate comes from the main window file (NSMainNibFile), as UIKit does */
+        extern int nib_load_main(CPU *c, uint32_t app);
+        nib_load_main(c, ui_app);
+        rt_log("[ui] delegate from the main window file: %s",
+               app_state.delegate ? class_name(object_class(app_state.delegate)) : "(none)");
     }
-    pool_push();
     if (responds(app_state.delegate, S("application:didFinishLaunchingWithOptions:")))
         objc_send(c, app_state.delegate, S("application:didFinishLaunchingWithOptions:"), 2, ui_app, 0);
     else if (responds(app_state.delegate, S("applicationDidFinishLaunching:")))
@@ -342,7 +367,7 @@ void uikit_setup(void) {
     K = native_class("UIResponder", "NSObject", 8);
     DEF("becomeFirstResponder", v_yes); DEF("resignFirstResponder", v_yes);
     K = native_class("UIView", "UIResponder", 8); cls_view = native_class_addr(K);
-    DEF("+layerClass", v_layer_class); DEF("initWithFrame:", v_init_with_frame); DEF("init", v_init);
+    DEF("+layerClass", v_layer_class); DEF("initWithFrame:", v_init_with_frame); DEF("initWithCoder:", v_init_with_coder); DEF("init", v_init);
     DEF("layer", v_layer); DEF("frame", v_frame); DEF("bounds", v_bounds); DEF("setFrame:", v_set_frame);
     DEF("setBounds:", v_set_bounds); DEF("center", v_center); DEF("setCenter:", v_set_center);
     DEF("transform", v_transform); DEF("setTransform:", v_set_transform); DEF("alpha", v_alpha);
@@ -355,7 +380,7 @@ void uikit_setup(void) {
     K = native_class("UIWindow", "UIView", 8); cls_window = native_class_addr(K);
     DEF("makeKeyAndVisible", w_make_key); DEF("makeKeyWindow", w_make_key);
     K = native_class("UIViewController", "UIResponder", 8);
-    DEF("initWithNibName:bundle:", vc_init_nib); DEF("view", vc_view); DEF("setView:", vc_set_view);
+    DEF("initWithNibName:bundle:", vc_init_nib); DEF("initWithCoder:", vc_init_coder); DEF("view", vc_view); DEF("setView:", vc_set_view);
     DEF("loadView", vc_load_view);
     K = native_class("UIApplication", "UIResponder", 8);
     DEF("+sharedApplication", a_shared); DEF("delegate", a_delegate); DEF("setDelegate:", a_set_delegate);

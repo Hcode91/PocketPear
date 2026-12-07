@@ -22,6 +22,7 @@ void rt_define_data_symbols(void) {
     foundation_setup();
     uikit_setup();
     extern void text_setup(void); text_setup();
+    extern void nib_setup(void); nib_setup();
     rt_define_data("__objc_empty_cache", objc_empty_word());
     rt_define_data("__objc_empty_vtable", objc_empty_word());
     libc_setup_stdio();

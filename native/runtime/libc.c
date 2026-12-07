@@ -476,6 +476,34 @@ IMP(___fixdfdi) { RET64(c, (uint64_t)(int64_t)ARGD(c, 0)); }
 IMP(___fixunssfdi) { float f = ARGF(c, 0); RET64(c, f <= 0 ? 0 : (uint64_t)f); }
 IMP(___floatdidf) { RETD(c, (double)(int64_t)ARG64(c, 0)); }
 IMP(___floatdisf) { RETF(c, (float)(int64_t)ARG64(c, 0)); }
+/* The VFP helpers old ARMv6 code calls for float and double maths (Apple's libgcc *vfp variants):
+ * soft-float arguments and results in core registers; comparisons answer 1 or 0. */
+IMP(___addsf3vfp) { RETF(c, ARGF(c, 0) + ARGF(c, 1)); }
+IMP(___subsf3vfp) { RETF(c, ARGF(c, 0) - ARGF(c, 1)); }
+IMP(___mulsf3vfp) { RETF(c, ARGF(c, 0) * ARGF(c, 1)); }
+IMP(___divsf3vfp) { RETF(c, ARGF(c, 0) / ARGF(c, 1)); }
+IMP(___adddf3vfp) { RETD(c, ARGD(c, 0) + ARGD(c, 2)); }
+IMP(___subdf3vfp) { RETD(c, ARGD(c, 0) - ARGD(c, 2)); }
+IMP(___muldf3vfp) { RETD(c, ARGD(c, 0) * ARGD(c, 2)); }
+IMP(___divdf3vfp) { RETD(c, ARGD(c, 0) / ARGD(c, 2)); }
+IMP(___extendsfdf2vfp) { RETD(c, (double)ARGF(c, 0)); }
+IMP(___truncdfsf2vfp) { RETF(c, (float)ARGD(c, 0)); }
+static int32_t to_i32(double v) { return v != v ? 0 : v >= 2147483647.0 ? INT32_MAX : v <= -2147483648.0 ? INT32_MIN : (int32_t)v; }
+static uint32_t to_u32(double v) { return v != v || v <= 0 ? 0 : v >= 4294967295.0 ? UINT32_MAX : (uint32_t)v; }
+IMP(___fixsfsivfp) { RET(c, (uint32_t)to_i32(ARGF(c, 0))); }
+IMP(___fixdfsivfp) { RET(c, (uint32_t)to_i32(ARGD(c, 0))); }
+IMP(___fixunssfsivfp) { RET(c, to_u32(ARGF(c, 0))); }
+IMP(___fixunsdfsivfp) { RET(c, to_u32(ARGD(c, 0))); }
+IMP(___floatsisfvfp) { RETF(c, (float)(int32_t)ARG(c, 0)); }
+IMP(___floatsidfvfp) { RETD(c, (double)(int32_t)ARG(c, 0)); }
+IMP(___floatunssisfvfp) { RETF(c, (float)ARG(c, 0)); }
+IMP(___floatunssidfvfp) { RETD(c, (double)ARG(c, 0)); }
+#define CMP_F(name, op) IMP(name) { float a = ARGF(c, 0), b = ARGF(c, 1); RET(c, (uint32_t)(op)); }
+#define CMP_D(name, op) IMP(name) { double a = ARGD(c, 0), b = ARGD(c, 2); RET(c, (uint32_t)(op)); }
+CMP_F(___eqsf2vfp, a == b) CMP_F(___nesf2vfp, a != b) CMP_F(___ltsf2vfp, a < b) CMP_F(___lesf2vfp, a <= b)
+CMP_F(___gtsf2vfp, a > b) CMP_F(___gesf2vfp, a >= b) CMP_F(___unordsf2vfp, a != a || b != b)
+CMP_D(___eqdf2vfp, a == b) CMP_D(___nedf2vfp, a != b) CMP_D(___ltdf2vfp, a < b) CMP_D(___ledf2vfp, a <= b)
+CMP_D(___gtdf2vfp, a > b) CMP_D(___gedf2vfp, a >= b) CMP_D(___unorddf2vfp, a != a || b != b)
 
 /* ------------------------------------------------------------------ networking: none */
 #define NONET(n) IMP(_##n) { set_errno(ENETDOWN); RET(c, (uint32_t)-1); }

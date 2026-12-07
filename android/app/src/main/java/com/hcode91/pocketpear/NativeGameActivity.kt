@@ -22,7 +22,7 @@ import android.widget.EditText
 /** Compile to Native: runs a game compiled for this phone (native_build.py) on a SurfaceView. The game
  * has its own thread in the native player (libppnative.so). */
 class NativeGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
-    private external fun nativeStart(library: String, exe: String, bundle: String, docs: String)
+    private external fun nativeStart(library: String, exe: String, bundle: String, docs: String, log: String)
     private external fun nativeSurface(surface: Surface?)
     private external fun nativePause(paused: Boolean)
     private external fun nativeTouch(id: Int, action: Int, x: Float, y: Float)
@@ -65,7 +65,7 @@ class NativeGameActivity : Activity(), SurfaceHolder.Callback, SensorEventListen
         if (!started) {
             started = true
             nativeStart(intent.getStringExtra("library")!!, intent.getStringExtra("exe")!!, intent.getStringExtra("bundle")!!,
-                intent.getStringExtra("docs")!!)
+                intent.getStringExtra("docs")!!, java.io.File(filesDir, "run.log").absolutePath)
         }
     }
 

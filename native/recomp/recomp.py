@@ -53,6 +53,8 @@ class Recompiler:
         self.thumb = self.m.thumb_functions()   # entries that are Thumb code
         self.pc_off = 8                         # what a read of pc adds to the instruction's address
         self.problems = collections.Counter()
+        if self.m.bind_addends:
+            self.problems['bound pointer with an addend (left unbound)'] += len(self.m.bind_addends)
 
     def word(self, a):
         return self.m.u32(a)

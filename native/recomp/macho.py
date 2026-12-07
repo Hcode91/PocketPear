@@ -26,7 +26,8 @@ class MachO:
         self.data = data
         assert struct.unpack_from('<I', data, 0)[0] == 0xfeedface, 'not a 32-bit Mach-O'
         self.segments, self.sections, self.all_sections = [], {}, []
-        self.symtab = self.dysymtab = None
+        self.symtab = self.dysymtab = self.dyld_info = None
+        self.bind_addends = []      # binds with an addend (C++ typeinfo vtables): not bound yet
         o = 28
         for _ in range(struct.unpack_from('<I', data, 16)[0]):
             cmd, size = struct.unpack_from('<II', data, o)
@@ -45,6 +46,8 @@ class MachO:
                 self.symtab = struct.unpack_from('<4I', data, o + 8)
             elif cmd == LC_DYSYMTAB:
                 self.dysymtab = struct.unpack_from('<18I', data, o + 8)
+            elif cmd in (0x22, 0x80000022):                  # LC_DYLD_INFO(_ONLY)
+                self.dyld_info = struct.unpack_from('<10I', data, o + 8)
             o += size
         self._read_symbols()
 
@@ -108,7 +111,70 @@ class MachO:
                 if idx & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS):
                     continue
                 out[s.addr + i * step] = (kind, self.symbols[idx][0])
+        # Binaries for iOS 3.1 and later list their other symbol references (class pointers in the
+        # Objective-C data, constants) in dyld's bind table instead of as relocations.
+        if self.dyld_info:
+            for name, addr, addend in self.binds(self.dyld_info[2], self.dyld_info[3]):
+                if addr not in out and addend == 0:
+                    out[addr] = ('ptr', name)
+                elif addend:
+                    self.bind_addends.append((addr, name, addend))
         return out
+
+    def binds(self, start, size):
+        """(symbol, address, addend) for every entry of a dyld bind table (not the lazy one)."""
+        def uleb(p):
+            v = s = 0
+            while True:
+                b = d[p]; p += 1
+                v |= (b & 0x7f) << s; s += 7
+                if not b & 0x80:
+                    return v, p
+
+        def sleb(p):
+            v = s = 0
+            while True:
+                b = d[p]; p += 1
+                v |= (b & 0x7f) << s; s += 7
+                if not b & 0x80:
+                    return (v - (1 << s) if b & 0x40 else v), p
+        d, out, p, end = self.data, [], start, start + size
+        bases = [va for name, va, vs, fo, fs in self.segments]
+        sym, seg, off, addend = None, 0, 0, 0
+
+        def at():
+            return (bases[seg] + off) & 0xffffffff if seg < len(bases) else None
+        while p < end:
+            b = d[p]; p += 1
+            op, imm = b & 0xf0, b & 0x0f
+            if op == 0x00:
+                break
+            elif op in (0x10, 0x30, 0x50):
+                pass
+            elif op == 0x20:
+                _, p = uleb(p)
+            elif op == 0x40:
+                e = d.index(b'\0', p)
+                sym = d[p:e].decode('latin1'); p = e + 1
+            elif op == 0x60:
+                addend, p = sleb(p)
+            elif op == 0x70:
+                seg = imm; off, p = uleb(p)
+            elif op == 0x80:
+                v, p = uleb(p); off = (off + v) & 0xffffffff
+            elif op == 0x90:
+                out.append((sym, at(), addend)); off += 4
+            elif op == 0xa0:
+                out.append((sym, at(), addend)); v, p = uleb(p); off = (off + 4 + v) & 0xffffffff
+            elif op == 0xb0:
+                out.append((sym, at(), addend)); off += 4 + imm * 4
+            elif op == 0xc0:
+                n, p = uleb(p); skip, p = uleb(p)
+                for _ in range(n):
+                    out.append((sym, at(), addend)); off += 4 + skip
+            else:
+                raise ValueError(f'bind opcode {b:#x}')
+        return [x for x in out if x[1] is not None]
 
     def functions(self):
         """{address: name} of the functions in __text (from the symbol table)."""

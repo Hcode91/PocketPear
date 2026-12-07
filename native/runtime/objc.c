@@ -242,6 +242,19 @@ void IMP__objc_msgSendSuper2(CPU *c) {
     dispatch(c, imp);
 }
 
+/* synthesized property accessors: (self, _cmd, ivar offset, value, atomic, copy) */
+void IMP__objc_setProperty(CPU *c) {
+    uint32_t self = c->r[0], off = c->r[2], value = c->r[3], copy = ARG(c, 5);
+    if (!self) return;
+    uint32_t nv = value;
+    if (value) nv = copy ? objc_send(c, value, objc_sel(copy == 2 ? "mutableCopy" : "copy"), 0)
+                         : objc_send(c, value, objc_sel("retain"), 0);
+    uint32_t old = LD32(self + off);
+    ST32(self + off, nv);
+    if (old) objc_send(c, old, objc_sel("release"), 0);
+}
+void IMP__objc_getProperty(CPU *c) { c->r[0] = c->r[0] ? LD32(c->r[0] + c->r[2]) : 0; }
+
 void IMP__objc_enumerationMutation(CPU *c) { rt_log("[objc] mutation during enumeration"); (void)c; }
 
 /* sends a message from native code; arguments are 32-bit words after self and sel */

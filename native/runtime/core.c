@@ -15,9 +15,17 @@ __thread CPU *current_cpu;
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
+/* On the phone the log also goes to the app's run log, which its Help screen shows and copies. */
+FILE *rt_log_file;
+static void log_to_file(const char *prefix, const char *fmt, va_list ap) {
+    if (!rt_log_file) return;
+    fputs(prefix, rt_log_file); vfprintf(rt_log_file, fmt, ap); fputc('\n', rt_log_file); fflush(rt_log_file);
+}
+
 void rt_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
 #ifdef __ANDROID__
+    va_list again; va_copy(again, ap); log_to_file("", fmt, again); va_end(again);
     __android_log_vprint(ANDROID_LOG_INFO, "PocketPearNative", fmt, ap);
 #else
     vfprintf(stderr, fmt, ap); fputc('\n', stderr);
@@ -48,6 +56,7 @@ static void print_stack(CPU *c) {
 void rt_fatal(CPU *c, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
 #ifdef __ANDROID__
+    va_list again; va_copy(again, ap); log_to_file("FATAL: ", fmt, again); va_end(again);
     __android_log_vprint(ANDROID_LOG_ERROR, "PocketPearNative", fmt, ap);
 #else
     fprintf(stderr, "FATAL: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);

@@ -21,6 +21,18 @@ here before releasing it (see *Releases* in the README).
 - Games written in C++ that import functions they define themselves (Battlefield has 20,000 of
   these) now use their own copies, as on the iPhone. Before, the native player ran out of room
   for them and stopped. Games compiled with an earlier build compile again on their next run.
+- Compile to Native: games that start from a main window file (`NSMainNibFile`, common in
+  2009-2011 games such as Glyder 2) now get their app delegate, window and first screen from it,
+  as on the iPhone. Before, they sat on a black screen.
+- Compile to Native: games built for iOS 3.1 and later had none of their class references
+  (`NSObject` and every UIKit class) connected, because those are listed in a table the
+  translator didn't read. They are now.
+- Compile to Native: the float and double helpers old ARMv6 games use, and synthesized property
+  setters, are now part of the native player.
+- Compile to Native: the native player's messages now go to PocketPear's log (Help, then the
+  run log), like the emulator's. Before, a native run left no log.
+- Glyder 2 starts natively but doesn't play yet: it needs more of iOS than the native player has
+  (table and web views, sliders, music and movie playback, networking among them).
 - Battlefield still doesn't run natively: it uses about 350 parts of iOS the native player
   doesn't have yet (its sound, networking and C++ exceptions among them), so it stops while
   starting. Keep it on **Run: Emulator**.
