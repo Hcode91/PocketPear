@@ -30,8 +30,27 @@ def align_up(x): return (x + PAGE - 1) & ~(PAGE - 1)
 
 # Just enough of a 32-bit Mach-O file (the app's executable, dyld) to load it: its segments, entry
 # point and the dynamic linker it names.
+class UnsupportedGame(Exception):
+    """A game PocketPear can't run at all; the message is for the player."""
+
+
+ONLY_64_BIT = ("This game only has 64-bit iPhone code. PocketPear emulates 32-bit iPhones (up to the iPhone 5), so it can't run games made only for 64-bit iPhones.")
+
+
+def check_runnable(head):
+    """Raises UnsupportedGame when an executable (its first bytes are enough) has no 32-bit ARM code."""
+    magic = struct.unpack_from('<I', head, 0)[0]
+    if magic in (0xfeedfacf, 0xcffaedfe):
+        raise UnsupportedGame(ONLY_64_BIT)
+    if magic == 0xbebafeca:
+        n = struct.unpack_from('>I', head, 4)[0]
+        if not any(struct.unpack_from('>I', head, 8 + 20 * i)[0] == 12 for i in range(min(n, 16))):
+            raise UnsupportedGame(ONLY_64_BIT)
+
+
 class MachO:
     def __init__(self, data):
+        check_runnable(data[:4096])
         self.slice_offset = 0
         if struct.unpack_from('<I', data, 0)[0] == 0xbebafeca:
             # A fat (universal) file: the kernel runs the slice that suits the CPU best. The

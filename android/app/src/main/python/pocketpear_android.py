@@ -177,13 +177,30 @@ def import_ipa(fd, files_dir, progress=None):
         if not apps:
             return 'That file has no Payload/*.app - is it an .ipa?'
         app = apps[0]
+        prefix = 'Payload/' + app + '/'
+        exe = _executable_name(zf, prefix)
+        if exe is not None:
+            import emu as emu_mod
+            try:
+                with zf.open(prefix + exe) as fh:
+                    emu_mod.check_runnable(fh.read(4096))
+            except emu_mod.UnsupportedGame as ex:
+                return str(ex)
         dest = os.path.join(files_dir, 'apps', app)
         if os.path.exists(dest):
             shutil.rmtree(dest)
-        prefix = 'Payload/' + app + '/'
         members = [m for m in zf.infolist() if m.filename.startswith(prefix)]
         _extract(zf, members, prefix, dest, progress, app)
     return f'{_display_name(dest)} imported.'
+
+
+def _executable_name(zf, prefix):
+    """The app's executable (CFBundleExecutable in its Info.plist), or None."""
+    try:
+        import plistlib
+        return plistlib.loads(zf.read(prefix + 'Info.plist'))['CFBundleExecutable']
+    except Exception:
+        return None
 
 
 def _display_name(app_dir):
@@ -391,9 +408,13 @@ def run(files_dir, app_path, listener, realtime=False, turn='auto', detailed_log
         e.run(0)
         listener.onLog(f'[pocketpear] stopped after {frames[0]} frames')
     except BaseException as ex:
-        import traceback
-        traceback.print_exc()
-        listener.onLog(f'[pocketpear] {type(ex).__name__}: {ex}')
+        import emu as emu_mod
+        if isinstance(ex, emu_mod.UnsupportedGame):
+            listener.onLog(f'[pocketpear] {ex}')
+        else:
+            import traceback
+            traceback.print_exc()
+            listener.onLog(f'[pocketpear] {type(ex).__name__}: {ex}')
     finally:
         sys.stdout, sys.stderr = old
         log.flush()
