@@ -32,6 +32,19 @@ def align_up(x): return (x + PAGE - 1) & ~(PAGE - 1)
 # point and the dynamic linker it names.
 class MachO:
     def __init__(self, data):
+        self.slice_offset = 0
+        if struct.unpack_from('<I', data, 0)[0] == 0xbebafeca:
+            # A fat (universal) file: the kernel runs the slice that suits the CPU best. The
+            # emulated phone is an iPhone 5 (armv7s); 64-bit slices can't run on it.
+            n = struct.unpack_from('>I', data, 4)[0]
+            archs = [struct.unpack_from('>5I', data, 8 + 20 * i) for i in range(n)]
+            rank = {11: 0, 9: 1, 6: 2}     # CPU subtype: armv7s, armv7, armv6
+            arm = [a for a in archs if a[0] == 12]
+            assert arm, 'no 32-bit ARM code in this file'
+            cpu, sub, off, size, _ = min(arm, key=lambda a: rank.get(a[1], 3))
+            self.slice_offset = off
+            data = data[off:off + size]
+            print(f'[emu] universal executable: using its {({11: "armv7s", 9: "armv7", 6: "armv6"}).get(sub, sub)} code')
         self.data = data
         magic, self.cputype, self.cpusub, self.filetype, ncmds, _, self.flags = struct.unpack_from('<7I', data, 0)
         assert magic == 0xfeedface, hex(magic)

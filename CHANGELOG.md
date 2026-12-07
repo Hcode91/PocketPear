@@ -26,6 +26,9 @@ here before releasing it (see *Releases* in the README).
   starting. Keep it on **Run: Emulator**.
 
 **Games**
+- Games whose app holds code for several iPhone CPUs (a "universal" app) start again instead of
+  stopping at once with `AssertionError: 0xbebafeca`. PocketPear now runs the code an iPhone 5
+  would pick (armv7s, then armv7, then armv6).
 - **Battlefield: Bad Company 2** shows its menus with real text on the iOS 10.3.4 system files
   (it showed random characters). Three things were wrong, two of them for every game:
   - iOS 10 games were told the screen was not Retina (scale 1), because PocketPear set the
