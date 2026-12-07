@@ -148,5 +148,6 @@
 "518": "fs_snapshot",
 "520": "terminate_with_payload",
 "521": "abort_with_payload",
-"93": "select"
+"93": "select",
+"442": "guarded_close_np"
 }
