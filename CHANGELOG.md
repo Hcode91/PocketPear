@@ -14,6 +14,19 @@ here before releasing it (see *Releases* in the README).
   native player doesn't have yet stop with a message.
 - The APK is larger: it now carries a compiler (clang) for the phone.
 
+**Games**
+- **Battlefield: Bad Company 2** shows its menus with real text on the iOS 10.3.4 system files
+  (it showed random characters). Three things were wrong, two of them for every game:
+  - iOS 10 games were told the screen was not Retina (scale 1), because PocketPear set the
+    screen's scale at the place iOS 6 keeps it; on iOS 10 that spot holds something else. Games
+    now get the iPhone 5's real scale of 2, as on iOS 6. Retina games such as Wipeout now draw at
+    full resolution on iOS 10 too, which is sharper but more work for the phone.
+  - Older games shown letterboxed (made before the iPhone 5) were given a 320x568 app area on
+    iOS 10 instead of 320x480.
+  - The game keeps using memory after it has moved it with `realloc`. Old iPhone software left
+    that memory alone; iOS 10 reuses it at once. For games made for the first iPhones (armv6
+    only) on iOS 7 or later, PocketPear now keeps moved memory for a while before releasing it.
+
 ## 0.4.0-alpha
 
 **Compile to Native (experimental)**

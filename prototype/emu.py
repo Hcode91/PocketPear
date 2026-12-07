@@ -391,6 +391,9 @@ class Emulator:
         from imports import MissingImports
         self.missing_imports = MissingImports(self)
         self.missing_imports.install(exe, system_defined)
+        from oldheap import OldHeap
+        self.old_heap = OldHeap(self)
+        self.old_heap.install(exe, self.stubs)
         from audio import AudioQueues
         self.audio = AudioQueues(self)
         self.audio.install(self.stubs)
@@ -527,11 +530,21 @@ class Emulator:
             self.screen_rotated = True        # touches go in landscape points too (backboard.Touches)
             print(f'[emu] screen bounds {w}x{h}: a landscape app built for iOS {sdk}')
 
+        # Where UIScreen keeps _bounds and _scale. iOS 6 has them together (+8 and +24); iOS 10
+        # keeps _scale at +76, and +24 there is another ivar, so writing the scale at +24 left
+        # every app on iOS 10 at scale 1 (Battlefield: Bad Company 2 then takes its non-Retina
+        # path, whose text never loads) and overwrote that other ivar. The offsets are read from
+        # UIKit's own getters, which load them from the ivar offset variables.
+        bounds_off = self.ivar_offset('-[UIScreen bounds] (UIKit)', 8)
+        scale_off = self.ivar_offset('-[UIScreen _scale] (UIKit)', 24)
+        print(f'[emu] UIScreen _bounds at +{bounds_off}, _scale at +{scale_off}')
+
         def fix(uc, address, size, data):
             # methods returning a CGRect take the result pointer in r0 and self in r1
             obj = uc.reg_read(UC_ARM_REG_R1 if address in rect_methods else UC_ARM_REG_R0)
             if obj:
-                self.write(obj + 8, struct.pack('<fffff', 0.0, 0.0, float(w), float(h), float(self.screen_scale)))
+                self.write(obj + bounds_off, struct.pack('<ffff', 0.0, 0.0, float(w), float(h)))
+                self.write(obj + scale_off, struct.pack('<f', float(self.screen_scale)))
         # CAEAGLLayer's renderbuffer is its bounds times its contentsScale, which stays 1 unless
         # the app raises it (an app made before Retina never does).
         def on_scale(uc, address, size, data):
@@ -545,6 +558,55 @@ class Emulator:
             a = names.get(m + ' (UIKit)')
             if a is not None:
                 self.uc.hook_add(UC_HOOK_CODE, fix, begin=a, end=a)
+
+        # iOS 10 works out the application frame from the display (an iPhone 5's 568 points),
+        # not from _bounds, so a letterboxed app was given a 320x568 frame on a 320x480 screen
+        # and drew for the wrong height. The frame it returns is cut to the screen's bounds.
+        if self.ios >= 7 and not self.tall and not self.ipad:
+            pending, hooked = {}, set()
+
+            def clip(uc, address, size, data):
+                out = pending.pop((address, uc.reg_read(UC_ARM_REG_SP)), None)
+                if out is None:
+                    return
+                x, y, fw, fh = struct.unpack('<4f', self.read(out, 16))
+                fw, fh = min(fw, float(w) - x), min(fh, float(h) - y)
+                self.write(out + 8, struct.pack('<ff', fw, fh))
+
+            def on_frame(uc, address, size, data):
+                lr = uc.reg_read(UC_ARM_REG_LR)
+                ret = lr & ~1
+                pending[(ret, uc.reg_read(UC_ARM_REG_SP))] = uc.reg_read(UC_ARM_REG_R0)
+                if ret not in hooked:
+                    hooked.add(ret)
+                    uc.hook_add(UC_HOOK_CODE, clip, begin=ret, end=ret)
+            for m in ('-[UIScreen applicationFrame]', '-[UIScreen _applicationFrameForInterfaceOrientation:]'):
+                a = names.get(m + ' (UIKit)')
+                if a is not None:
+                    self.uc.hook_add(UC_HOOK_CODE, on_frame, begin=a, end=a)
+
+    def ivar_offset(self, method, default):
+        """The ivar offset an Objective-C getter reads, from its first instructions: Thumb-2
+        `movw rX, #lo; movt rX, #hi; add rX, pc; ldr rX, [rX]` loads the ivar offset variable.
+        Returns default when the getter is missing or starts some other way."""
+        a = self.syms.get(method)
+        if a is None or a not in self.syms.thumb:
+            return default
+        try:
+            h = struct.unpack('<6H', self.read(a & ~1, 12))
+            def imm16(hw1, hw2):
+                return ((hw1 & 0xf) << 12) | (((hw1 >> 10) & 1) << 11) | (((hw2 >> 12) & 7) << 8) | (hw2 & 0xff)
+            # movw T3 (11110i100100imm4), movt T1 (11110i101100imm4), add rd, pc (0x4478 | rd)
+            if (h[0] & 0xfbf0) != 0xf240 or (h[2] & 0xfbf0) != 0xf2c0 or (h[4] & 0xff78) != 0x4478:
+                return default
+            rd = (h[1] >> 8) & 0xf
+            if (h[3] >> 8) & 0xf != rd or (h[4] & 7) | ((h[4] >> 4) & 8) != rd:
+                return default
+            var = ((a & ~1) + 8 + 4 + (imm16(h[0], h[1]) | (imm16(h[2], h[3]) << 16))) & 0xffffffff
+            off = struct.unpack('<I', self.read(var, 4))[0]
+            return off if 0 < off < 0x400 else default
+        except Exception:
+            return default
 
     def on_unmapped(self, uc, access, address, size, value, data):
         pc = uc.reg_read(UC_ARM_REG_PC)
