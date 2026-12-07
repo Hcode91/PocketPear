@@ -7,13 +7,14 @@ to imported functions go to the native implementations in the runtime (IMP_<name
 
 Usage: recomp.py <executable> <output dir>
 """
+import array
 import collections
 import os
 import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
-from arm import decode, DP_OPS  # noqa: E402
+from arm import decode, decode_thumb, DP_OPS  # noqa: E402
 from macho import MachO  # noqa: E402
 
 COND_C = ['c->z', '!c->z', 'c->cf', '!c->cf', 'c->n', '!c->n', 'c->v', '!c->v',
@@ -30,9 +31,10 @@ def cname(sym):
 
 
 class Function:
-    def __init__(self, entry, name):
-        self.entry, self.name = entry, name
-        self.insns = {}             # addr -> Insn
+    def __init__(self, entry, name, thumb=False):
+        self.entry, self.name, self.thumb = entry, name, thumb
+        self.insns = {}             # addr -> Insn, only while the function is walked or written
+        self.addrs = None           # the function's instruction addresses, kept between the two
         self.labels = {entry}
         self.tables = {}            # addr of the jump -> list of targets
 
@@ -44,13 +46,21 @@ class Recompiler:
         self.text_lo, self.text_hi = text.addr, text.addr + text.size
         self.imports = self.m.imports()
         self.stubs = {a: n for a, (k, n) in self.imports.items() if k == 'stub'}
+        # Imports the game defines itself (C++ weak definitions: template code, typeinfo, guard variables)
+        # bind to the game's own copy, as dyld does; Battlefield has 20,000 of them.
+        self.own = self.m.own_definitions()
         self.funcs = dict(self.m.functions())
+        self.thumb = self.m.thumb_functions()   # entries that are Thumb code
+        self.pc_off = 8                         # what a read of pc adds to the instruction's address
         self.problems = collections.Counter()
 
     def word(self, a):
         return self.m.u32(a)
 
-    def insn(self, a):
+    def insn(self, a, thumb=False):
+        if thumb:
+            h = self.m.u16(a)
+            return None if h is None else decode_thumb(h, self.m.u16(a + 2), a)
         w = self.word(a)
         return None if w is None else decode(w, a)
 
@@ -59,46 +69,66 @@ class Recompiler:
         """Finds every function's instructions, adding functions only reached by bl."""
         todo = sorted(self.funcs)
         self.functions = {}
+        self.funcs_seen_arm = set()
         seen = set()
         while todo:
             e = todo.pop()
             if e in seen or not (self.text_lo <= e < self.text_hi):
                 continue
             seen.add(e)
-            f = Function(e, self.funcs.get(e, f'sub_{e:x}'))
+            f = Function(e, self.funcs.get(e, f'sub_{e:x}'), e in self.thumb)
             self.functions[e] = f
-            for t in self.walk(f):
+            for t, thumb in self.walk(f):
                 if t not in seen and self.text_lo <= t < self.text_hi:
                     self.funcs.setdefault(t, f'sub_{t:x}')
+                    if thumb and t not in self.funcs_seen_arm:
+                        self.thumb.add(t)
+                    elif not thumb and t not in self.thumb:
+                        self.funcs_seen_arm.add(t)
                     todo.append(t)
+            # Decoded instructions are large; a big game (Battlefield: 4 million of them) would not fit
+            # in memory at once, so only the addresses are kept, and load() decodes them again.
+            f.addrs = array.array('I', sorted(f.insns))
+            f.insns = {}
+
+    def load(self, f):
+        """Decodes f's instructions again (discover() keeps only their addresses)."""
+        if not f.insns and f.addrs is not None:
+            f.insns = {a: self.insn(a, f.thumb) for a in f.addrs}
+        return f.insns
+
+    @staticmethod
+    def unload(f):
+        f.insns = {}
 
     def walk(self, f):
-        """Follows f's control flow from its entry; returns the call targets it found."""
+        """Follows f's control flow from its entry; returns the call targets it found, as (address, thumb)."""
         calls = set()
+        th = f.thumb
         work = [f.entry]
         while work:
             a = work.pop()
             while a not in f.insns and self.text_lo <= a < self.text_hi:
                 if a != f.entry and a in self.funcs and a in f.labels and False:
                     break
-                i = self.insn(a)
+                i = self.insn(a, th)
                 if i is None:
                     break
                 f.insns[a] = i
-                nxt = a + 4
+                nxt = a + i.f.get('ilen', 4)
                 end = False
                 k = i.kind
                 if k in ('b', 'bl', 'blx_imm'):
                     t = i.target
                     if k == 'b':
                         if t in self.funcs and t != f.entry or not (self.text_lo <= t < self.text_hi):
-                            calls.add(t)                    # tail call
+                            calls.add((t, th))              # tail call
                         else:
                             f.labels.add(t)
                             work.append(t)
                         end = i.cond == 14
                     else:
-                        calls.add(t)
+                        calls.add((t, th != (k == 'blx_imm')))
                         f.labels.add(nxt)
                 elif self.writes_pc(i):
                     table = self.jump_table(f, i)
@@ -121,6 +151,8 @@ class Recompiler:
         return calls
 
     def prev_is_mov_lr_pc(self, f, a):
+        if f.thumb:
+            return False
         p = f.insns.get(a - 4) or self.insn(a - 4)
         i = f.insns.get(a) or self.insn(a)
         return (p is not None and p.kind == 'dp' and p.op == 'mov' and p.rd == 14 and
@@ -143,6 +175,10 @@ class Recompiler:
     def jump_table(self, f, i):
         """Targets of a switch jump: `ldr pc, [pc, rX, lsl #2]` (a table of addresses) or
         `add pc, pc, rX, lsl #2` (a table of branches), sized by the cmp before it."""
+        if f.thumb:
+            if i.kind != 'bx' and not (i.kind == 'ldm' and i.rn == 13):
+                self.problems['Thumb computed jump'] += 1
+            return None
         if i.kind == 'ldr' and i.rn == 15 and 'rm' in i.f and i.stype == 0 and i.sh == 2 and i.p and i.u:
             kind = 'ldr'
         elif i.kind == 'dp' and i.op == 'add' and i.rn == 15 and i.f.get('rm') is not None \
@@ -169,7 +205,7 @@ class Recompiler:
 
     # ------------------------------------------------------------------ C
     def reg(self, r, a):
-        return f'{(a + 8) & 0xffffffff:#x}u' if r == 15 else f'c->r[{r}]'
+        return f'{(a + self.pc_off) & 0xffffffff:#x}u' if r == 15 else f'c->r[{r}]'
 
     def op2(self, i, need_carry):
         """C expressions for operand 2 and (when asked) its shifter carry-out."""
@@ -203,7 +239,10 @@ class Recompiler:
     def target_call(self, t):
         """C statement calling address t (a function, an import, or anything else)."""
         if t in self.stubs:
-            return f'IMP_{cname(self.stubs[t])}(c);'
+            own = self.own.get(self.stubs[t])
+            if own is None:
+                return f'IMP_{cname(self.stubs[t])}(c);'
+            t = own & ~1
         if t in self.functions:
             return f'F_{t:x}(c);'
         return f'dispatch(c, {t:#x}u);'
@@ -211,6 +250,7 @@ class Recompiler:
     def emit_function(self, f, out):
         out.append(f'void F_{f.entry:x}(CPU *c) {{  /* {f.name} */')
         out.append(f'  TRACE_ENTER(c, {f.entry:#x}u);')
+        self.pc_off = 4 if f.thumb else 8
         for a in sorted(f.insns):
             i = f.insns[a]
             if a in f.labels:
@@ -222,7 +262,7 @@ class Recompiler:
                 out.append(f'  if ({COND_C[i.cond]}) {{')
                 out.extend('    ' + s for s in body)
                 out.append('  }')
-            nxt = a + 4
+            nxt = a + i.f.get('ilen', 4)
             if nxt not in f.insns and not self.ends_flow(i):
                 # flow runs past what we decoded (into another function, usually a shared tail)
                 out.append(f'  {self.target_call(nxt)} return;')
@@ -248,6 +288,11 @@ class Recompiler:
             return [f'{{ SP_SAVE(c); dispatch(c, {value}); SP_CHECK(c, {a:#x}u); }}', f'goto L_{a + 4:x};']
         return [f'dispatch(c, {value});', 'return;']
 
+    @staticmethod
+    def return_address(f, i):
+        """What a call leaves in lr: the next instruction, with bit 0 set in Thumb code."""
+        return i.addr + i.f.get('ilen', 4) + (1 if f.thumb else 0)
+
     def emit(self, f, i):
         k = i.kind
         a = i.addr
@@ -259,13 +304,13 @@ class Recompiler:
         if k in ('b',):
             return self.goto_or_call(f, i.target)
         if k in ('bl', 'blx_imm'):
-            return [f'c->r[14] = {a + 4:#x}u;', f'{{ SP_SAVE(c); {self.target_call(i.target)} SP_CHECK(c, {a:#x}u); }}']
+            return [f'c->r[14] = {self.return_address(f, i):#x}u;', f'{{ SP_SAVE(c); {self.target_call(i.target)} SP_CHECK(c, {a:#x}u); }}']
         if k == 'bx':
             if i.rm == 14:
                 return ['return;']
             return self.pc_write(f, i, f'c->r[{i.rm}]')
         if k == 'blx_reg':
-            return [f'{{ uint32_t t = c->r[{i.rm}]; c->r[14] = {a + 4:#x}u; SP_SAVE(c); dispatch(c, t); SP_CHECK(c, {a:#x}u); }}']
+            return [f'{{ uint32_t t = c->r[{i.rm}]; c->r[14] = {self.return_address(f, i):#x}u; SP_SAVE(c); dispatch(c, t); SP_CHECK(c, {a:#x}u); }}']
         if k in ('ldr', 'str'):
             return self.emit_ldst(f, i)
         if k in ('ldrh', 'strh', 'ldrsb', 'ldrsh', 'ldrd', 'strd'):
@@ -427,7 +472,7 @@ class Recompiler:
     def addr_expr(self, i, imm_off):
         """(address C expr, writeback C statement or '') for a load/store."""
         a = i.addr
-        base = f'{((a + 8) & ~3) if i.rn == 15 else 0:#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
+        base = f'{((a + self.pc_off) & ~3) if i.rn == 15 else 0:#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
         if imm_off is not None:
             off = f'{imm_off:#x}u'
         else:
@@ -476,7 +521,7 @@ class Recompiler:
     def emit_ldst_extra(self, f, i):
         imm = i.f.get('imm')
         a = i.addr
-        base = f'{(a + 8):#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
+        base = f'{(a + self.pc_off):#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
         off = f'{imm:#x}u' if imm is not None else f'c->r[{i.rm}]'
         sign = '+' if i.u else '-'
         if i.p:
@@ -550,7 +595,7 @@ class Recompiler:
         a = i.addr
         k = i.kind
         if k in ('vldr', 'vstr'):
-            base = f'{((a + 8) & ~3):#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
+            base = f'{((a + self.pc_off) & ~3):#x}u' if i.rn == 15 else f'c->r[{i.rn}]'
             ea = f'({base} {"+" if i.u else "-"} {i.imm:#x}u)'
             if i.double:
                 if k == 'vldr':
@@ -626,7 +671,13 @@ class Recompiler:
         d = self.m.dysymtab
         extrel = {self.m.symbols[struct.unpack_from('<I', self.m.data, d[14] + 8 * k + 4)[0] & 0xffffff][0]
                   for k in range(d[15])}
-        return sorted(set(self.stubs.values()) | {n for (k, n) in self.imports.values()} | extrel)
+        return sorted((set(self.stubs.values()) | {n for (k, n) in self.imports.values()} | extrel) - set(self.own))
+
+    def extrels(self):
+        d = self.m.dysymtab
+        for k in range(d[15]):
+            a, info = struct.unpack_from('<II', self.m.data, d[14] + 8 * k)
+            yield a, self.m.symbols[info & 0xffffff][0]
 
     def write(self, outdir):
         """Writes the game as C. The runtime is a separate library: imports are reached through ppn_imp[],
@@ -645,7 +696,9 @@ class Recompiler:
         for k in range(0, len(funcs), FUNCS_PER_FILE):
             out = ['#include "game.h"', '']
             for f in funcs[k:k + FUNCS_PER_FILE]:
+                self.load(f)
                 self.emit_function(f, out)
+                self.unload(f)
             with open(os.path.join(outdir, f'game_{files:03d}.c'), 'w') as fh:
                 fh.write('\n'.join(out))
             files += 1
@@ -668,6 +721,8 @@ class Recompiler:
             t.write('static const ImportSlot imports[] = {\n')
             for addr in sorted(self.imports):
                 kind, name = self.imports[addr]
+                if name in self.own:
+                    continue
                 t.write(f'  {{{addr:#x}u, {int(kind == "stub")}, "{name}"}},\n')
             t.write('};\n')
             self.write_image(t)
@@ -682,6 +737,7 @@ const GameTables ppn_game = {{
   sections, sizeof sections / sizeof *sections,
   {main:#x}u,
   ppn_imp, imp_names, sizeof imp_names / sizeof *imp_names,
+  own, sizeof own / sizeof *own - 1,
 }};
 """)
         return files
@@ -695,12 +751,20 @@ const GameTables ppn_game = {{
             t.write(f'  {{"{name}", {va:#x}u, {vs:#x}u, {fo:#x}u, {fs:#x}u}},\n')
         t.write('};\n')
         # external relocations: a word in data that holds the address of an imported symbol
-        d = m.dysymtab
         t.write('static const ImportRef extrels[] = {\n')
-        for k in range(d[15]):
-            a, info = struct.unpack_from('<II', m.data, d[14] + 8 * k)
-            t.write(f'  {{{a:#x}u, "{m.symbols[info & 0xffffff][0]}"}},\n')
-        t.write('};\nstatic const ImageSection sections[] = {\n')
+        for a, name in self.extrels():
+            if name not in self.own:
+                t.write(f'  {{{a:#x}u, "{name}"}},\n')
+        # imports the game defines itself: pointer slots get the address, relocations have it added
+        t.write('};\nstatic const OwnBinding own[] = {\n')
+        for addr in sorted(self.imports):
+            kind, name = self.imports[addr]
+            if kind != 'stub' and name in self.own:
+                t.write(f'  {{{addr:#x}u, {self.own[name]:#x}u, 0}},\n')
+        for a, name in self.extrels():
+            if name in self.own:
+                t.write(f'  {{{a:#x}u, {self.own[name]:#x}u, 1}},\n')
+        t.write('  {0, 0, 0}\n};\nstatic const ImageSection sections[] = {\n')
         for sec in m.all_sections:
             t.write(f'  {{"{sec.seg}", "{sec.name}", {sec.addr:#x}u, {sec.size:#x}u}},\n')
         t.write('};\n')
@@ -720,7 +784,7 @@ def main():
     r = Recompiler(sys.argv[1])
     r.discover()
     n = r.write(sys.argv[2])
-    total = sum(len(f.insns) for f in r.functions.values())
+    total = sum(len(f.addrs) for f in r.functions.values())
     print(f'{len(r.functions)} functions, {total} instructions, {n} C files')
     for k, v in r.problems.most_common():
         print(f'  {k}: {v}')

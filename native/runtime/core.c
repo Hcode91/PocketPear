@@ -313,6 +313,10 @@ void load_image(const char *exe) {
         const ImportRef *r = &G->extrels[i];
         ST32(r->addr, LD32(r->addr) + import_address(r->name));
     }
+    for (unsigned i = 0; i < G->own_count; i++) {
+        const OwnBinding *o = &G->own[i];
+        ST32(o->addr, (o->add ? LD32(o->addr) : 0) + o->value);
+    }
     (void)import_name_of;
 }
 

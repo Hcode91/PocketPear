@@ -66,6 +66,25 @@ class MachO:
         off = self.file_offset(addr)
         return None if off is None else struct.unpack_from('<I', self.data, off)[0]
 
+    def u16(self, addr):
+        off = self.file_offset(addr)
+        return None if off is None or off + 2 > len(self.data) else struct.unpack_from('<H', self.data, off)[0]
+
+    def own_definitions(self):
+        """{name: address} of the external symbols the image defines itself; a Thumb function's address
+        has bit 0 set, as dyld binds it."""
+        out = {}
+        for name, val, typ, sect, desc in self.symbols:
+            if not typ & 0xe0 and typ & 0xe == 0xe and typ & 1:
+                out.setdefault(name, val | (1 if desc & 8 else 0))
+        return out
+
+    def thumb_functions(self):
+        """Entries in __text the symbol table marks as Thumb (N_ARM_THUMB_DEF)."""
+        text = self.sections['__text']
+        return {val & ~1 for name, val, typ, sect, desc in self.symbols
+                if not typ & 0xe0 and typ & 0xe == 0xe and desc & 8 and text.addr <= val < text.addr + text.size}
+
     def cstr(self, addr):
         off = self.file_offset(addr)
         if off is None:

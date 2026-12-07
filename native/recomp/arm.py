@@ -216,3 +216,121 @@ def decode(w, a):
     if name.startswith('vcvt_to'):
         return Insn(a, w, 'vfp2', cond, op=name, double=dbl, d=sreg(vd, dbit), m=rm)
     return Insn(a, w, 'vfp2', cond, op=name, double=dbl, d=rd, m=rm)
+
+
+# ---------------------------------------------------------------------- Thumb (ARMv6, 16-bit)
+THUMB_ALU = ['and', 'eor', 'lsl', 'lsr', 'asr', 'adc', 'sbc', 'ror', 'tst', 'neg', 'cmp', 'cmn', 'orr', 'mul',
+             'bic', 'mvn']
+
+
+def decode_thumb(h, h2, a):
+    """Decodes the Thumb instruction at a (h: its halfword, h2: the next one, for bl/blx) into the same
+    Insn kinds as decode() uses for ARM, so the emitter needs no Thumb cases. Every Insn carries
+    ilen (its length, 2 or 4) and thumb=True; reads of pc give a + 4 (the emitter knows it from the function)."""
+    T = dict(ilen=2, thumb=True)
+
+    def I(kind, cond=14, **f):
+        return Insn(a, h, kind, cond, **T, **f)
+
+    def dp(op, rd, rn, s, **f):
+        return I('dp', op=op, rd=rd, rn=rn, s=s, **f)
+    top = h >> 11
+    if top <= 2:                                            # lsl/lsr/asr #imm
+        return dp('mov', bits(h, 2, 0), 0, 1, rm=bits(h, 5, 3), stype=top, sh=bits(h, 10, 6))
+    if top == 3:                                            # add/sub reg or imm3
+        op = 'sub' if h & 0x200 else 'add'
+        if h & 0x400:
+            return dp(op, bits(h, 2, 0), bits(h, 5, 3), 1, imm=bits(h, 8, 6), imm_rot=0)
+        return dp(op, bits(h, 2, 0), bits(h, 5, 3), 1, rm=bits(h, 8, 6), stype=0, sh=0)
+    if top <= 7:                                            # mov/cmp/add/sub #imm8
+        op = ['mov', 'cmp', 'add', 'sub'][top - 4]
+        rd = bits(h, 10, 8)
+        return dp(op, rd, rd, 1, imm=bits(h, 7, 0), imm_rot=0)
+    if h >> 10 == 0b010000:                                 # alu
+        op = THUMB_ALU[bits(h, 9, 6)]
+        rd, rm = bits(h, 2, 0), bits(h, 5, 3)
+        if op in ('lsl', 'lsr', 'asr', 'ror'):
+            return dp('mov', rd, 0, 1, rm=rd, stype=['lsl', 'lsr', 'asr', 'ror'].index(op), rs=rm)
+        if op == 'neg':
+            return dp('rsb', rd, rm, 1, imm=0, imm_rot=0)
+        if op == 'mul':
+            return I('mul', acc=0, s=1, rd=rd, rn=0, rs=rd, rm=rm)
+        return dp(op, rd, rd, 1, rm=rm, stype=0, sh=0)
+    if h >> 10 == 0b010001:                                 # hi registers, bx/blx
+        op = bits(h, 9, 8)
+        rd = (bits(h, 7, 7) << 3) | bits(h, 2, 0)
+        rm = bits(h, 6, 3)
+        if op == 3:
+            return I('blx_reg' if h & 0x80 else 'bx', rm=rm)
+        name = ['add', 'cmp', 'mov'][op]
+        return dp(name, rd, rd, int(op == 1), rm=rm, stype=0, sh=0)
+    if top == 9:                                            # ldr rd, [pc, #imm8*4]
+        return I('ldr', p=1, u=1, byte=0, wb=0, rn=15, rd=bits(h, 10, 8), imm=bits(h, 7, 0) * 4)
+    if h >> 12 == 0b0101:                                   # load/store, register offset
+        o = bits(h, 11, 9)
+        f = dict(p=1, u=1, wb=0, rn=bits(h, 5, 3), rd=bits(h, 2, 0), rm=bits(h, 8, 6))
+        if o in (0, 2, 4, 6):
+            return I('str' if o < 4 else 'ldr', byte=int(o in (2, 6)), stype=0, sh=0, **f)
+        return I({1: 'strh', 3: 'ldrsb', 5: 'ldrh', 7: 'ldrsh'}[o], **f)
+    if h >> 13 == 0b011:                                    # ldr/str(b) #imm5
+        byte = bits(h, 12, 12)
+        imm = bits(h, 10, 6) * (1 if byte else 4)
+        return I('ldr' if h & 0x800 else 'str', p=1, u=1, byte=byte, wb=0, rn=bits(h, 5, 3), rd=bits(h, 2, 0), imm=imm)
+    if h >> 12 == 0b1000:                                   # ldrh/strh #imm5*2
+        return I('ldrh' if h & 0x800 else 'strh', p=1, u=1, wb=0, rn=bits(h, 5, 3), rd=bits(h, 2, 0),
+                 imm=bits(h, 10, 6) * 2)
+    if h >> 12 == 0b1001:                                   # ldr/str [sp, #imm8*4]
+        return I('ldr' if h & 0x800 else 'str', p=1, u=1, byte=0, wb=0, rn=13, rd=bits(h, 10, 8), imm=bits(h, 7, 0) * 4)
+    if h >> 12 == 0b1010:                                   # add rd, pc/sp, #imm8*4
+        rd, imm = bits(h, 10, 8), bits(h, 7, 0) * 4
+        if h & 0x800:
+            return dp('add', rd, 13, 0, imm=imm, imm_rot=0)
+        return dp('mov', rd, 0, 0, imm=((a + 4) & ~3) + imm, imm_rot=0)
+    if h >> 12 == 0b1011:                                   # miscellaneous
+        if h >> 8 == 0b10110000:                            # add/sub sp, #imm7*4
+            return dp('sub' if h & 0x80 else 'add', 13, 13, 0, imm=bits(h, 6, 0) * 4, imm_rot=0)
+        if bits(h, 10, 9) == 0b10:                          # push / pop
+            regs = bits(h, 7, 0)
+            if h & 0x800:
+                return I('ldm', p=0, u=1, user=0, wb=1, rn=13, regs=regs | (bits(h, 8, 8) << 15))
+            return I('stm', p=1, u=0, user=0, wb=1, rn=13, regs=regs | (bits(h, 8, 8) << 14))
+        if h >> 8 == 0b10110010:                            # sxth/sxtb/uxth/uxtb
+            o = bits(h, 7, 6)
+            return I('ext', sign=o < 2, size='h' if o in (0, 2) else 'b', rn=15, rd=bits(h, 2, 0), rot=0, rm=bits(h, 5, 3))
+        if h >> 8 == 0b10111010:                            # rev/rev16/revsh
+            o = bits(h, 7, 6)
+            kind = {0: 'rev', 1: 'rev16', 3: 'revsh'}.get(o)
+            if kind:
+                return I(kind, rd=bits(h, 2, 0), rm=bits(h, 5, 3))
+        if h >> 5 == 0b10110110011 or (h & 0xfff7) == 0xb650:   # cps, setend
+            return I('nop')
+        if h == 0xbf00:
+            return I('nop')
+        return I('undef')
+    if h >> 12 == 0b1100:                                   # stmia/ldmia rn!
+        rn, regs = bits(h, 10, 8), bits(h, 7, 0)
+        if h & 0x800:
+            return I('ldm', p=0, u=1, user=0, wb=int(not regs >> rn & 1), rn=rn, regs=regs)
+        return I('stm', p=0, u=1, user=0, wb=1, rn=rn, regs=regs)
+    if h >> 12 == 0b1101:                                   # b<cond>, swi
+        cond = bits(h, 11, 8)
+        if cond == 15:
+            return I('svc', imm=bits(h, 7, 0))
+        if cond == 14:
+            return I('undef')
+        off = bits(h, 7, 0)
+        off = (off - 256 if off & 0x80 else off) * 2
+        return I('b', cond, target=(a + 4 + off) & 0xffffffff)
+    if top == 0b11100:                                      # b
+        off = bits(h, 10, 0)
+        off = (off - 2048 if off & 0x400 else off) * 2
+        return I('b', target=(a + 4 + off) & 0xffffffff)
+    if top == 0b11110 and h2 is not None and h2 >> 11 in (0b11111, 0b11101):   # bl / blx pair
+        hi = bits(h, 10, 0)
+        hi = hi - 2048 if hi & 0x400 else hi
+        t = (a + 4 + (hi << 12) + bits(h2, 10, 0) * 2) & 0xffffffff
+        T['ilen'] = 4
+        if h2 >> 11 == 0b11101:
+            return I('blx_imm', target=t & ~3)
+        return I('bl', target=t)
+    return I('undef')

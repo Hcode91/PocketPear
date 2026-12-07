@@ -60,7 +60,7 @@ def main():
     r.discover()
     words = {}
     for f in r.functions.values():
-        for a, i in f.insns.items():
+        for a, i in r.load(f).items():
             if interesting(i, r) and i.word not in words:
                 words[i.word] = i
     rnd = random.Random(1)

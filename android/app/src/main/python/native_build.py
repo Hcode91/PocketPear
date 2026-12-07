@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import recomp
 
 # what the compiled code expects of the runtime; bumping it asks for a recompile
-BUILD_VERSION = 1
+BUILD_VERSION = 2
 
 
 def _native_dir():

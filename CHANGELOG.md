@@ -13,6 +13,17 @@ here before releasing it (see *Releases* in the README).
 - First game: Marble Blast Mobile. Others may not work yet: games that use parts of iOS the
   native player doesn't have yet stop with a message.
 - The APK is larger: it now carries a compiler (clang) for the phone.
+- Compiling a big game no longer crashes PocketPear. The translator kept every instruction of the
+  game in memory at once, and a game with Thumb code (which it could not read yet) made that far
+  worse: Battlefield: Bad Company 2 needed over 6 GB and Android closed the app. It now reads
+  Thumb code and keeps only what it is writing, so Battlefield translates in seconds with about
+  150 MB.
+- Games written in C++ that import functions they define themselves (Battlefield has 20,000 of
+  these) now use their own copies, as on the iPhone. Before, the native player ran out of room
+  for them and stopped. Games compiled with an earlier build compile again on their next run.
+- Battlefield still doesn't run natively: it uses about 350 parts of iOS the native player
+  doesn't have yet (its sound, networking and C++ exceptions among them), so it stops while
+  starting. Keep it on **Run: Emulator**.
 
 **Games**
 - **Battlefield: Bad Company 2** shows its menus with real text on the iOS 10.3.4 system files
