@@ -68,6 +68,15 @@ here before releasing it (see *Releases* in the README).
   stand-ins instead of nil, so the run log names every missing method.
 
 **Games**
+- Infinity Blade II gets past its black screen to its story and cutscenes (seen on the desktop
+  test player):
+  - Its movies (made with AVPlayer, which PocketPear didn't cover) play on the phone's player,
+    and the game is told when each ends. Before, it waited for ever on its first movie.
+  - A thread that runs without stopping for a system call is now set aside after 50 ms so the
+    others get a turn, as iOS does. Its loader polled for file reads another thread makes and,
+    given the whole 20 s at a time, took many minutes to load.
+  - A key the game stores in the keychain is no longer handed back as plain data the game then
+    used as a key, which crashed it (its analytics library checking a signature).
 - Infinity Blade II: shaders that set a global variable from a uniform (its light shafts) compile
   on Android. Apple's compiler allowed it; Android's drivers refused the shader ("Only consts can
   be used in a global initializer"). The setting now happens at the start of `main()` instead,

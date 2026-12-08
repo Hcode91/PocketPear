@@ -795,6 +795,8 @@ class Emulator:
                 CLOCK.tick((n - last_insns[0]) / INSN_RATE)
                 last_insns[0] = n
         CLOCK.charge = charge
+        WATCHDOG = float(os.environ.get('PP_WATCHDOG', 20))
+        TIMESLICE = float(os.environ.get('PP_TIMESLICE', 0.05))     # seconds; 0 = run until a system call
         while self.kernel.exited is None and not self.quit:
             self.displaylinks.deliver()
             self.ui.deliver()
@@ -832,15 +834,26 @@ class Emulator:
             thumb = (self.uc.reg_read(UC_ARM_REG_CPSR) >> 5) & 1
             try:
                 started = time.time()
+                # A thread that runs without a system call is preempted after a time slice, as
+                # iOS does, so a thread that polls a flag another thread sets (Unreal's loader
+                # waiting for its file reads) cannot hold up the others for the whole watchdog
+                # time (Infinity Blade II loaded for minutes, 20 s at a time).
+                slice_s = TIMESLICE if TIMESLICE > 0 else WATCHDOG
                 self.uc.emu_start(pc | thumb, 0xffffffff, count=slice_insns,
-                                  timeout=0 if slice_insns else int(float(os.environ.get('PP_WATCHDOG', 20)) * 1e6))
-                if not slice_insns and t.ready is None and not t.dead and self.kernel.exited is None \
-                        and time.time() - started >= float(os.environ.get('PP_WATCHDOG', 20)) * 0.95:
+                                  timeout=0 if slice_insns else int(slice_s * 1e6))
+                ran = time.time() - started
+                still = not slice_insns and t.ready is None and not t.dead and self.kernel.exited is None
+                if still and ran >= slice_s * 0.95:
+                    t.cpu_run = getattr(t, 'cpu_run', 0.0) + ran
+                else:
+                    t.cpu_run = 0.0
+                if still and t.cpu_run >= WATCHDOG * 0.95:
+                    t.cpu_run = 0.0
                     # Usually a long computation (Bioshock loading a level), not a hang: say where
                     # it is, give the other threads a turn and carry on. PP_WATCHDOG_STOP=1 stops.
                     self.long_runs = getattr(self, 'long_runs', 0) + 1
                     if self.long_runs <= 3 or os.environ.get('PP_WATCHDOG_STOP'):
-                        print(f'[emu] thread {t.tid} ({t.name}) ran {time.time() - started:.0f}s without a system call that waits'
+                        print(f'[emu] thread {t.tid} ({t.name}) ran {WATCHDOG:.0f}s without a system call that waits'
                               + (':' if os.environ.get('PP_WATCHDOG_STOP') else '; carrying on. It was at:'))
                         self.describe_pc()
                         self.backtrace(12)

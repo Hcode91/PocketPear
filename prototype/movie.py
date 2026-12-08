@@ -48,6 +48,8 @@ class Player:
         self.duration = 0.0
         self.size = (0.0, 0.0)
         self.id = 0
+        self.kind = 'mp'              # 'av' for an AVPlayer
+        self.item = 0                 # the AVPlayerItem an AVPlayer plays
 
 
 METHODS = {
@@ -93,6 +95,15 @@ VC_METHODS = {
 }
 
 
+# AVPlayer and AVPlayerItem (Infinity Blade II's movies): the item reports itself ready to play
+# when its file is on the host, AVPlayer's play/pause go to the host player, and when the movie
+# ends AVPlayerItemDidPlayToEndTimeNotification goes out for the item.
+AV_PLAYER_METHODS = {
+    'play': 'av_play', 'pause': 'av_pause', 'rate': 'av_rate', 'setRate:': 'av_set_rate',
+}
+AV_ITEM_METHODS = {'status': 'av_item_status'}
+
+
 def dbits(x):
     return struct.unpack('<II', struct.pack('<d', x))
 
@@ -117,6 +128,17 @@ class Movies:
     def install(self, stubs):
         names = self.emu.syms
         self.names = names
+        av = 0
+        for cls, table in (('AVPlayer', AV_PLAYER_METHODS), ('AVPlayerItem', AV_ITEM_METHODS)):
+            for sel, attr in table.items():
+                a = names.get(f'-[{cls} {sel}] (AVFoundation)')
+                if a is not None:
+                    stubs.replace(a, getattr(self, attr), a in self.emu.syms.thumb)
+                    av += 1
+        if av:
+            self.calls = InlineCalls(self.emu, stubs)
+            self.fn = self.emu.syms.fn
+            print(f'[movie] AVPlayer: {av} methods replaced; its movies play on the host')
         made = 0
         for sel, attr in METHODS.items():
             a = names.get(f'-[MPMoviePlayerController {sel}] (MediaPlayer)')
@@ -595,6 +617,96 @@ class Movies:
             yield from self.super_send(me, 'MPMoviePlayerViewController', 'dealloc')
         self.calls.run(g())
 
+    # ------------------------------------------------------------ AVPlayer
+    def av_path(self, item):
+        """The host path of an AVPlayerItem's movie file (a generator), or None."""
+        asset = yield from self.send(item, 'asset')
+        url = (yield from self.send(asset, 'URL')) if asset else 0
+        path = (yield from self.send(url, 'path')) if url else 0
+        c = (yield from self.send(path, 'UTF8String')) if path else 0
+        if not c:
+            return None, None
+        guest = self.emu.cstr(c)
+        try:
+            return guest, self.emu.host_path(guest)
+        except Exception:
+            return guest, None
+
+    # -[AVPlayerItem status]: ready to play (1) when the movie file is on the host, else failed
+    # (2). Read through KVO too, so the game's status observer sees "ready" when the real item
+    # (which cannot decode without mediaserverd) reports its change.
+    def av_item_status(self):
+        item = self.arg(0)
+        if not hasattr(self, 'item_status'):
+            self.item_status = {}
+        if item in self.item_status:
+            self.ret(self.item_status[item])
+            return
+
+        def g():
+            guest, path = yield from self.av_path(item)
+            ok = bool(path and os.path.exists(path))
+            self.item_status[item] = 1 if ok else 2
+            print(f'[movie] AVPlayerItem {guest}: ' + ('ready to play' if ok else 'not found on the host, so it fails'))
+            return 1 if ok else 2
+        self.calls.run(g())
+
+    def av_player(self, obj):
+        p = self.players.get(obj)
+        if p is None:
+            p = Player(obj)
+            p.kind = 'av'
+            p.id = self.next_id
+            self.next_id += 1
+            self.players[obj] = p
+        return p
+
+    def av_play(self):
+        obj = self.arg(0)
+
+        def g():
+            p = self.av_player(obj)
+            item = yield from self.send(obj, 'currentItem')
+            if item != p.item:
+                self.host_stop(p)
+                p.state = STOPPED
+                p.position = 0.0
+                p.item = item
+                guest, p.path = yield from self.av_path(item) if item else (None, None)
+                if guest:
+                    print(f'[movie] player {p.id} (AVPlayer): {guest}')
+            if p.state != PLAYING and p.path and os.path.exists(p.path):
+                resume = p.state == PAUSED
+                p.state = PLAYING
+                p.prepared = True
+                p.started = CLOCK.now() - p.position
+                if self.sink is not None:
+                    self.sink('resume' if resume else 'play', p.id, p.path, False)
+                print(f'[movie] player {p.id} {"resumed" if resume else "plays"} {os.path.basename(p.path)}'
+                      + ('' if self.sink else '; no host player, so it ends after a few seconds'))
+            return 0
+        self.calls.run(g())
+
+    def av_pause(self):
+        p = self.players.get(self.arg(0))
+        if p and p.state == PLAYING:
+            p.position = CLOCK.now() - p.started
+            p.state = PAUSED
+            if self.sink is not None:
+                self.sink('pause', p.id, p.path, False)
+        self.ret(0)
+
+    def av_rate(self):
+        p = self.players.get(self.arg(0))
+        self.ret(0x3f800000 if p and p.state == PLAYING else 0)
+
+    def av_set_rate(self):
+        rate = struct.unpack('<f', struct.pack('<I', self.arg(2)))[0]
+        if rate:
+            self.av_play()
+        else:
+            self.av_pause()
+
     # ------------------------------------------------------------ host events and notifications
     def post(self, p, name, reason=None):
         self.posts.append((p, name, reason))
@@ -614,6 +726,9 @@ class Movies:
                 p.state = STOPPED
                 p.position = 0.0
                 print(f'[movie] player {p.id} finished' + (' with an error' if reason == ERROR else ''))
+                if p.kind == 'av':
+                    self.post(p, 'AVPlayerItemDidPlayToEndTimeNotification')
+                    continue
                 self.post(p, 'MPMoviePlayerPlaybackStateDidChangeNotification')
                 self.post(p, 'MPMoviePlayerPlaybackDidFinishNotification', reason)
 
@@ -651,7 +766,7 @@ class Movies:
     # Posts one notification on the guest's NSNotificationCenter, with the finish reason in its
     # userInfo when there is one (a generator for GuestCalls on the main thread).
     def post_job(self, p, name, reason):
-        var = self.names.get(f'_{name} (MediaPlayer)')
+        var = self.names.get(f'_{name} (AVFoundation)' if p.kind == 'av' else f'_{name} (MediaPlayer)')
         if var is None:
             return
         print(f'[movie] player {p.id}: {name}' + ('' if reason is None else f' (reason {reason})'))
@@ -670,7 +785,8 @@ class Movies:
         # stops and frees its movie from its game thread on the state change); a released
         # player posts nothing, and its observers may be gone with it
         if self.players.get(p.obj) is p:
-            yield from self.send(center, 'postNotificationName:object:userInfo:', nsname, p.obj, info)
+            yield from self.send(center, 'postNotificationName:object:userInfo:', nsname,
+                                 p.item if p.kind == 'av' else p.obj, info)
         else:
             print(f'[movie] player {p.id} was released; {name} not posted')
         yield (self.fn['_objc_autoreleasePoolPop'], [pool])
