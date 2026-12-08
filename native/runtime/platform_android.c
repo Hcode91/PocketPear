@@ -140,8 +140,15 @@ static void *game_thread(void *p) {
 
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *r) { (void)r; jvm = vm; return JNI_VERSION_1_6; }
 
-JNIEXPORT void JNICALL JNIFN(nativeStart)(JNIEnv *env, jobject self, jstring so, jstring exe, jstring bundle, jstring docs) {
+extern FILE *rt_log_file;
+
+JNIEXPORT void JNICALL JNIFN(nativeStart)(JNIEnv *env, jobject self, jstring so, jstring exe, jstring bundle, jstring docs,
+                                          jstring log) {
     activity = (*env)->NewGlobalRef(env, self);
+    const char *l = (*env)->GetStringUTFChars(env, log, NULL);
+    rt_log_file = fopen(l, "w");
+    (*env)->ReleaseStringUTFChars(env, log, l);
+    if (rt_log_file) fputs("[pocketpear] log: native player\n", rt_log_file);
     const char *g = (*env)->GetStringUTFChars(env, so, NULL);
     snprintf(so_path, sizeof so_path, "%s", g);
     (*env)->ReleaseStringUTFChars(env, so, g);
@@ -172,6 +179,7 @@ JNIEXPORT void JNICALL JNIFN(nativeSurface)(JNIEnv *env, jobject self, jobject s
 JNIEXPORT void JNICALL JNIFN(nativePause)(JNIEnv *env, jobject self, jboolean p) {
     (void)env; (void)self;
     pthread_mutex_lock(&lock); paused = p; pthread_cond_broadcast(&cond); pthread_mutex_unlock(&lock);
+    al_pause(p);
 }
 
 JNIEXPORT void JNICALL JNIFN(nativeTouch)(JNIEnv *env, jobject self, jint id, jint action, jfloat x, jfloat y) {

@@ -1,6 +1,8 @@
 package com.hcode91.pocketpear
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.SurfaceTexture
@@ -41,6 +43,12 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
     private var frameW = 1136
     private var frameH = 640
     private var frames = 0
+    // The screen turns to the shape of the game's picture: a portrait game (1 vs 100) is shown on a
+    // portrait screen instead of small in the middle of a landscape one. A new shape has to last a
+    // second first, so a portrait splash before a landscape game doesn't turn the screen twice.
+    private var portraitShown = false
+    private var shapeSince = 0L
+    private var shapeSeen = false
     /** The newest log lines, kept (not shown) so a game that stops can say why. */
     private val lines = ArrayDeque<String>()
     private lateinit var copyButton: Button
@@ -180,10 +188,24 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
             bitmap = b
         }
         b.copyPixelsFromBuffer(ByteBuffer.wrap(data))     // RGBA bytes, as ARGB_8888 stores them
+        // movies played landscape and full screen on the iPhone, whatever the game's own shape
+        followShape(frameH > frameW && player == null)
         image.setImageBitmap(b)
         image.invalidate()
         frames++
         if (frames == 1) log.visibility = View.INVISIBLE
+    }
+
+    private fun followShape(portrait: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (portrait == portraitShown) { shapeSeen = false; return }
+        if (!shapeSeen) { shapeSeen = true; shapeSince = now; return }
+        if (now - shapeSince < 1000) return
+        portraitShown = portrait; shapeSeen = false
+        requestedOrientation = if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                               else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        note(if (portrait) "[screen] the game's picture is portrait (${frameW}x${frameH}): the screen turns to portrait"
+             else "[screen] the game's picture is landscape (${frameW}x${frameH}${if (player != null) ", or a movie plays" else ""}): the screen turns to landscape")
     }
 
     /** Plays a game's movie with the platform's player, in a view under the game's frame. */

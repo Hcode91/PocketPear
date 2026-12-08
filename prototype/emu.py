@@ -30,8 +30,40 @@ def align_up(x): return (x + PAGE - 1) & ~(PAGE - 1)
 
 # Just enough of a 32-bit Mach-O file (the app's executable, dyld) to load it: its segments, entry
 # point and the dynamic linker it names.
+class UnsupportedGame(Exception):
+    """A game PocketPear can't run at all; the message is for the player."""
+
+
+ONLY_64_BIT = ("This game only has 64-bit iPhone code. PocketPear emulates 32-bit iPhones (up to the iPhone 5), so it can't run games made only for 64-bit iPhones.")
+
+
+def check_runnable(head):
+    """Raises UnsupportedGame when an executable (its first bytes are enough) has no 32-bit ARM code."""
+    magic = struct.unpack_from('<I', head, 0)[0]
+    if magic in (0xfeedfacf, 0xcffaedfe):
+        raise UnsupportedGame(ONLY_64_BIT)
+    if magic == 0xbebafeca:
+        n = struct.unpack_from('>I', head, 4)[0]
+        if not any(struct.unpack_from('>I', head, 8 + 20 * i)[0] == 12 for i in range(min(n, 16))):
+            raise UnsupportedGame(ONLY_64_BIT)
+
+
 class MachO:
     def __init__(self, data):
+        check_runnable(data[:4096])
+        self.slice_offset = 0
+        if struct.unpack_from('<I', data, 0)[0] == 0xbebafeca:
+            # A fat (universal) file: the kernel runs the slice that suits the CPU best. The
+            # emulated phone is an iPhone 5 (armv7s); 64-bit slices can't run on it.
+            n = struct.unpack_from('>I', data, 4)[0]
+            archs = [struct.unpack_from('>5I', data, 8 + 20 * i) for i in range(n)]
+            rank = {11: 0, 9: 1, 6: 2}     # CPU subtype: armv7s, armv7, armv6
+            arm = [a for a in archs if a[0] == 12]
+            assert arm, 'no 32-bit ARM code in this file'
+            cpu, sub, off, size, _ = min(arm, key=lambda a: rank.get(a[1], 3))
+            self.slice_offset = off
+            data = data[off:off + size]
+            print(f'[emu] universal executable: using its {({11: "armv7s", 9: "armv7", 6: "armv6"}).get(sub, sub)} code')
         self.data = data
         magic, self.cputype, self.cpusub, self.filetype, ncmds, _, self.flags = struct.unpack_from('<7I', data, 0)
         assert magic == 0xfeedface, hex(magic)
@@ -391,6 +423,9 @@ class Emulator:
         from imports import MissingImports
         self.missing_imports = MissingImports(self)
         self.missing_imports.install(exe, system_defined)
+        from oldheap import OldHeap
+        self.old_heap = OldHeap(self)
+        self.old_heap.install(exe, self.stubs)
         from audio import AudioQueues
         self.audio = AudioQueues(self)
         self.audio.install(self.stubs)
@@ -527,11 +562,21 @@ class Emulator:
             self.screen_rotated = True        # touches go in landscape points too (backboard.Touches)
             print(f'[emu] screen bounds {w}x{h}: a landscape app built for iOS {sdk}')
 
+        # Where UIScreen keeps _bounds and _scale. iOS 6 has them together (+8 and +24); iOS 10
+        # keeps _scale at +76, and +24 there is another ivar, so writing the scale at +24 left
+        # every app on iOS 10 at scale 1 (Battlefield: Bad Company 2 then takes its non-Retina
+        # path, whose text never loads) and overwrote that other ivar. The offsets are read from
+        # UIKit's own getters, which load them from the ivar offset variables.
+        bounds_off = self.ivar_offset('-[UIScreen bounds] (UIKit)', 8)
+        scale_off = self.ivar_offset('-[UIScreen _scale] (UIKit)', 24)
+        print(f'[emu] UIScreen _bounds at +{bounds_off}, _scale at +{scale_off}')
+
         def fix(uc, address, size, data):
             # methods returning a CGRect take the result pointer in r0 and self in r1
             obj = uc.reg_read(UC_ARM_REG_R1 if address in rect_methods else UC_ARM_REG_R0)
             if obj:
-                self.write(obj + 8, struct.pack('<fffff', 0.0, 0.0, float(w), float(h), float(self.screen_scale)))
+                self.write(obj + bounds_off, struct.pack('<ffff', 0.0, 0.0, float(w), float(h)))
+                self.write(obj + scale_off, struct.pack('<f', float(self.screen_scale)))
         # CAEAGLLayer's renderbuffer is its bounds times its contentsScale, which stays 1 unless
         # the app raises it (an app made before Retina never does).
         def on_scale(uc, address, size, data):
@@ -545,6 +590,55 @@ class Emulator:
             a = names.get(m + ' (UIKit)')
             if a is not None:
                 self.uc.hook_add(UC_HOOK_CODE, fix, begin=a, end=a)
+
+        # iOS 10 works out the application frame from the display (an iPhone 5's 568 points),
+        # not from _bounds, so a letterboxed app was given a 320x568 frame on a 320x480 screen
+        # and drew for the wrong height. The frame it returns is cut to the screen's bounds.
+        if self.ios >= 7 and not self.tall and not self.ipad:
+            pending, hooked = {}, set()
+
+            def clip(uc, address, size, data):
+                out = pending.pop((address, uc.reg_read(UC_ARM_REG_SP)), None)
+                if out is None:
+                    return
+                x, y, fw, fh = struct.unpack('<4f', self.read(out, 16))
+                fw, fh = min(fw, float(w) - x), min(fh, float(h) - y)
+                self.write(out + 8, struct.pack('<ff', fw, fh))
+
+            def on_frame(uc, address, size, data):
+                lr = uc.reg_read(UC_ARM_REG_LR)
+                ret = lr & ~1
+                pending[(ret, uc.reg_read(UC_ARM_REG_SP))] = uc.reg_read(UC_ARM_REG_R0)
+                if ret not in hooked:
+                    hooked.add(ret)
+                    uc.hook_add(UC_HOOK_CODE, clip, begin=ret, end=ret)
+            for m in ('-[UIScreen applicationFrame]', '-[UIScreen _applicationFrameForInterfaceOrientation:]'):
+                a = names.get(m + ' (UIKit)')
+                if a is not None:
+                    self.uc.hook_add(UC_HOOK_CODE, on_frame, begin=a, end=a)
+
+    def ivar_offset(self, method, default):
+        """The ivar offset an Objective-C getter reads, from its first instructions: Thumb-2
+        `movw rX, #lo; movt rX, #hi; add rX, pc; ldr rX, [rX]` loads the ivar offset variable.
+        Returns default when the getter is missing or starts some other way."""
+        a = self.syms.get(method)
+        if a is None or a not in self.syms.thumb:
+            return default
+        try:
+            h = struct.unpack('<6H', self.read(a & ~1, 12))
+            def imm16(hw1, hw2):
+                return ((hw1 & 0xf) << 12) | (((hw1 >> 10) & 1) << 11) | (((hw2 >> 12) & 7) << 8) | (hw2 & 0xff)
+            # movw T3 (11110i100100imm4), movt T1 (11110i101100imm4), add rd, pc (0x4478 | rd)
+            if (h[0] & 0xfbf0) != 0xf240 or (h[2] & 0xfbf0) != 0xf2c0 or (h[4] & 0xff78) != 0x4478:
+                return default
+            rd = (h[1] >> 8) & 0xf
+            if (h[3] >> 8) & 0xf != rd or (h[4] & 7) | ((h[4] >> 4) & 8) != rd:
+                return default
+            var = ((a & ~1) + 8 + 4 + (imm16(h[0], h[1]) | (imm16(h[2], h[3]) << 16))) & 0xffffffff
+            off = struct.unpack('<I', self.read(var, 4))[0]
+            return off if 0 < off < 0x400 else default
+        except Exception:
+            return default
 
     def on_unmapped(self, uc, access, address, size, value, data):
         pc = uc.reg_read(UC_ARM_REG_PC)
@@ -701,6 +795,8 @@ class Emulator:
                 CLOCK.tick((n - last_insns[0]) / INSN_RATE)
                 last_insns[0] = n
         CLOCK.charge = charge
+        WATCHDOG = float(os.environ.get('PP_WATCHDOG', 20))
+        TIMESLICE = float(os.environ.get('PP_TIMESLICE', 0.05))     # seconds; 0 = run until a system call
         while self.kernel.exited is None and not self.quit:
             self.displaylinks.deliver()
             self.ui.deliver()
@@ -738,15 +834,26 @@ class Emulator:
             thumb = (self.uc.reg_read(UC_ARM_REG_CPSR) >> 5) & 1
             try:
                 started = time.time()
+                # A thread that runs without a system call is preempted after a time slice, as
+                # iOS does, so a thread that polls a flag another thread sets (Unreal's loader
+                # waiting for its file reads) cannot hold up the others for the whole watchdog
+                # time (Infinity Blade II loaded for minutes, 20 s at a time).
+                slice_s = TIMESLICE if TIMESLICE > 0 else WATCHDOG
                 self.uc.emu_start(pc | thumb, 0xffffffff, count=slice_insns,
-                                  timeout=0 if slice_insns else int(float(os.environ.get('PP_WATCHDOG', 20)) * 1e6))
-                if not slice_insns and t.ready is None and not t.dead and self.kernel.exited is None \
-                        and time.time() - started >= float(os.environ.get('PP_WATCHDOG', 20)) * 0.95:
+                                  timeout=0 if slice_insns else int(slice_s * 1e6))
+                ran = time.time() - started
+                still = not slice_insns and t.ready is None and not t.dead and self.kernel.exited is None
+                if still and ran >= slice_s * 0.95:
+                    t.cpu_run = getattr(t, 'cpu_run', 0.0) + ran
+                else:
+                    t.cpu_run = 0.0
+                if still and t.cpu_run >= WATCHDOG * 0.95:
+                    t.cpu_run = 0.0
                     # Usually a long computation (Bioshock loading a level), not a hang: say where
                     # it is, give the other threads a turn and carry on. PP_WATCHDOG_STOP=1 stops.
                     self.long_runs = getattr(self, 'long_runs', 0) + 1
                     if self.long_runs <= 3 or os.environ.get('PP_WATCHDOG_STOP'):
-                        print(f'[emu] thread {t.tid} ({t.name}) ran {time.time() - started:.0f}s without a system call that waits'
+                        print(f'[emu] thread {t.tid} ({t.name}) ran {WATCHDOG:.0f}s without a system call that waits'
                               + (':' if os.environ.get('PP_WATCHDOG_STOP') else '; carrying on. It was at:'))
                         self.describe_pc()
                         self.backtrace(12)

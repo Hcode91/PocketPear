@@ -165,9 +165,12 @@ void trap(CPU *c, uint32_t at);
 typedef struct { const char *name; uint32_t vmaddr, vmsize, fileoff, filesize; } ImageSegment;
 typedef struct { uint32_t addr; const char *name; } ImportRef;
 typedef struct { const char *seg, *name; uint32_t addr, size; } ImageSection;
+/* an import the game defines itself (a C++ weak definition dyld binds to the game's own copy):
+   the word at addr gets value, or has value added (an external relocation) */
+typedef struct { uint32_t addr, value; int add; } OwnBinding;
 
 /* what a compiled game hands the runtime (ppn_game) */
-#define PPN_ABI 1
+#define PPN_ABI 2
 typedef struct {
     unsigned abi;
     const FuncEntry *functions; unsigned function_count; const char *const *function_names;
@@ -177,4 +180,5 @@ typedef struct {
     const ImageSection *sections; unsigned section_count;
     uint32_t main;
     GuestFn *imp; const char *const *imp_names; unsigned imp_count;
+    const OwnBinding *own; unsigned own_count;
 } GameTables;

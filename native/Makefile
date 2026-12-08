@@ -8,7 +8,7 @@ GENFLAGS = -O1 -w -fPIC $(EXTRA)
 RTFLAGS = $(EXTRA) -O1 -g -fPIC -Wall -Wno-unused-function -Iruntime -Irecomp -Iruntime/include
 GEN_C = $(wildcard $(OUT)/gen/*.c)
 GEN_O = $(patsubst $(OUT)/gen/%.c,$(OUT)/obj/gen_%.o,$(GEN_C))
-RT_SRC = core.c libc.c objc.c foundation.c uikit.c gl.c gl_gen.c pvrtc.c threads.c al.c main.c text.c platform_desktop.c
+RT_SRC = core.c libc.c objc.c foundation.c uikit.c gl.c gl_gen.c pvrtc.c threads.c al.c main.c text.c nib.c audio.c cf.c net.c foundation2.c platform_desktop.c
 RT_O = $(patsubst %.c,$(OUT)/obj/rt_%.o,$(RT_SRC))
 
 all: $(OUT)/ppnative $(OUT)/game.so

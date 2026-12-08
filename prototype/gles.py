@@ -9,6 +9,7 @@ arguments in core registers (softfp), so every argument starts as a 32-bit word.
 import collections
 import ctypes
 import os
+import re
 import struct
 import time
 
@@ -168,6 +169,7 @@ def bits_to_float(w):
 # picture and leave UIKit in portrait.
 KNOWN_TURNS = {
     'jp.co.capcom.residentevil.en': 'ccw',     # Resident Evil Degeneration
+    'com.gameloft.ASPHALT4': 'cw',             # Asphalt 4: waits for the device to be turned
 }
 
 # The guest's OpenGL ES. Each glXxx method below stands in for the guest function of that name: it
@@ -943,11 +945,14 @@ class GLES:
             if src:
                 lines = src.split(b'\n')
                 import re
+                shown = []
                 for m in re.finditer(rb'(\d+):(\d+)', log):
                     i = int(m.group(2))
-                    if 0 < i <= len(lines):
+                    if 0 < i <= len(lines) and i not in shown:
+                        shown.append(i)
                         print(f'[gles]   line {i}: {lines[i - 1].decode("utf-8", "replace").strip()[:200]}')
-                        break
+                        if len(shown) == 3:
+                            break
         elif n in (10, 100, 1000):
             print(f'[gles] {n} shaders or programs refused by the host so far')
 
@@ -1409,7 +1414,105 @@ def fix_shader(src):
             extensions.append(t.replace(b': require', b': enable').replace(b':require', b':enable'))
         else:
             rest.append(ln)
-    return b'\n'.join([version or b'#version 100'] + extensions + rest)
+    return hoist_global_initializers(b'\n'.join([version or b'#version 100'] + extensions + rest))
+
+
+_GLSL_TYPES = rb'(?:float|int|bool|vec[234]|ivec[234]|bvec[234]|mat[234])'
+# the type may also be a #define'd name, as in Unreal's shaders (half4, float3...)
+_GLOBAL_DECL = re.compile(rb'^(\s*)((?:const\s+)?(?:(?:highp|mediump|lowp)\s+)?[A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*$')
+_NOT_TYPES = {b'return', b'uniform', b'attribute', b'varying', b'precision', b'else', b'if', b'for', b'while'}
+_NAMED_DECL = re.compile(rb'^\s*(?:(?:uniform|attribute|varying|invariant)\s+)+(?:(?:highp|mediump|lowp)\s+)?\w+\s+([^;]+);')
+_IDENT = re.compile(rb'[A-Za-z_]\w*')
+
+
+def hoist_global_initializers(src):
+    """A global variable initialized from a uniform (or another non-constant global), such as
+    `vec4 Shaft = LightShaftParameters * 2.0;` outside any function: Apple's compiler took it,
+    but GLSL ES 1.00 says global initializers must be constant, and Android's drivers refuse the
+    shader ("Only consts can be used in a global initializer"; Infinity Blade II's light shafts).
+    Such a declaration keeps its type and loses its initializer, which becomes an assignment at
+    the start of main(), under the same #if conditions. Constant initializers are left alone."""
+    if b'main' not in src:
+        return src
+    lines = src.split(b'\n')
+    depth, in_comment = 0, False
+    nonconst = set()          # uniforms, attributes, varyings and hoisted globals seen so far
+    cond = []                 # per #if level: the directive lines of its chain so far
+    moved = []                # (guard lines, assignment)
+    main_line = None
+    for i, ln in enumerate(lines):
+        t = ln.strip()
+        if depth == 0 and not in_comment and t.startswith(b'#'):
+            d = t[1:].lstrip()
+            if d.startswith((b'if', b'ifdef', b'ifndef')):
+                cond.append([t])
+            elif d.startswith((b'elif', b'else')) and cond:
+                cond[-1].append(t)
+            elif d.startswith(b'endif') and cond:
+                cond.pop()
+            continue
+        if depth == 0 and not in_comment:
+            m = _NAMED_DECL.match(ln)
+            if m:
+                for part in m.group(1).split(b','):
+                    n = _IDENT.match(part.strip())
+                    if n:
+                        nonconst.add(n.group(0))
+            m = _GLOBAL_DECL.match(ln.split(b'//')[0])
+            if m and m.group(2).split()[-1] not in _NOT_TYPES:
+                expr = m.group(4)
+                if any(w in nonconst for w in _IDENT.findall(expr)):
+                    # a const that isn't constant loses the const, as it has to be assigned later
+                    decl = re.sub(rb'^const\s+', b'', m.group(2))
+                    lines[i] = m.group(1) + decl + b' ' + m.group(3) + b';'
+                    nonconst.add(m.group(3))
+                    moved.append(([list(c) for c in cond], m.group(3) + b' = ' + expr.strip() + b';'))
+                    continue
+            if main_line is None and re.match(rb'\s*void\s+main\s*\(\s*(?:void)?\s*\)', ln):
+                main_line = i
+        # brace depth, skipping comments
+        j = 0
+        while j < len(ln):
+            if in_comment:
+                k = ln.find(b'*/', j)
+                if k < 0:
+                    break
+                in_comment, j = False, k + 2
+                continue
+            two = ln[j:j + 2]
+            if two == b'//':
+                break
+            if two == b'/*':
+                in_comment, j = True, j + 2
+                continue
+            c = ln[j:j + 1]
+            if c == b'{':
+                depth += 1
+            elif c == b'}':
+                depth -= 1
+            j += 1
+    if not moved or main_line is None:
+        return src
+    # the assignments go just after main's opening brace
+    k = main_line
+    while k < len(lines) and b'{' not in lines[k]:
+        k += 1
+    if k == len(lines):
+        return src
+    body = []
+    for guards, assign in moved:
+        for chain in guards:
+            body.extend(chain[:-1])
+            if len(chain) > 1:          # earlier branches of the chain stay empty
+                pass
+            body.append(chain[-1])
+        body.append(assign)
+        body.extend([b'#endif'] * len(guards))
+    ln = lines[k]
+    at = ln.index(b'{') + 1
+    lines[k] = ln[:at]
+    lines[k + 1:k + 1] = body + ([ln[at:]] if ln[at:].strip() else [])
+    return b'\n'.join(lines)
 
 
 # Objective-C methods replaced: symbol -> GLES method name

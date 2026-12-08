@@ -805,7 +805,45 @@ class Kernel:
         g = self.guest_path(path_p)
         if not self.writable(g):
             self.ret(1, True); return
-        os.mkdir(self.emu.host_path(g), 0o755); self.log(f'mkdir({g!r})'); self.ret(0)
+        try:
+            os.mkdir(self.emu.host_path(g), 0o755)
+        except OSError as e:
+            self.ret(e.errno, True); return
+        self.log(f'mkdir({g!r})'); self.ret(0)
+
+    # The *at calls (iOS 10's Foundation uses them): a relative path is taken from the directory
+    # descriptor dirfd (AT_FDCWD: the working directory); the rest is the plain call's.
+    def _at(self, dirfd, handler, nargs):
+        regs = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
+        vals = self.args(nargs + 1)[1:]
+        for r, v in zip(regs, vals):
+            self.uc.reg_write(r, v)
+        cwd = self.cwd
+        if dirfd != 0xfffffffe and dirfd in self.fds:
+            self.cwd = self.fds[dirfd][1]
+        try:
+            handler()
+        finally:
+            self.cwd = cwd
+
+    def sys_mkdirat(self):
+        self._at(self.args(1)[0], self.sys_mkdir, 2)
+
+    def sys_openat(self):
+        self._at(self.args(1)[0], self.sys_open, 3)
+    sys_openat_nocancel = sys_openat
+
+    def sys_guarded_close_np(self):
+        self.sys_close()        # (fd, guard): the guard isn't checked
+
+    def sys_guarded_open_np(self):
+        # (path, guard, guardflags, flags, mode): opened as a plain open; the guard (a check
+        # against closing the descriptor by mistake) isn't enforced here
+        path_p, guard, gflags, flags, mode = self.args(5)
+        self.uc.reg_write(UC_ARM_REG_R0, path_p)
+        self.uc.reg_write(UC_ARM_REG_R1, flags)
+        self.uc.reg_write(UC_ARM_REG_R2, mode)
+        self.sys_open()
 
     def sys_rmdir(self):
         r = self.path_call(1)

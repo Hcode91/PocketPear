@@ -32,6 +32,9 @@ PRIMARY = {
 }
 
 
+KEY_CLASSES = ('keys', 'cert', 'idnt')    # kSecClassKey, kSecClassCertificate, kSecClassIdentity
+
+
 def is_control(key):
     """Keys of a query that are not item attributes: return types, match options, use options
     and the value keys."""
@@ -218,6 +221,10 @@ class Keychain:
         ref = item.get('_ref', 0).to_bytes(8, 'little')
         if not want:
             return 0
+        if item.get('class') in KEY_CLASSES and 'r_Ref' in want:
+            # a key's reference is a SecKeyRef, which is not kept here: the caller gets nothing
+            # rather than a data object it would use as a key (Apsalar's SecKeyRawVerify crashed)
+            return 0
         if want == ['r_Data'] or want == ['r_Ref']:
             o, _ = yield from self.make_value(item.get('v_Data', b''))
             return o
@@ -298,6 +305,8 @@ class Keychain:
         self.load()
         query = yield from self.read_dict(query_p)
         found = self.matches(query)
+        if query.get('r_Ref') and query.get('class') in KEY_CLASSES:
+            found = []          # no SecKeyRef to hand back (see make_result): as if not stored
         if result_p:
             self.emu.w32(result_p, 0)
         if not found:

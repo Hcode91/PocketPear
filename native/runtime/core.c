@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 /* Guest memory, loading the image, dispatch of indirect calls, the guest heap. */
-#include "rt.h"
+#include "objc.h"
 #include <sys/mman.h>
 #include <stdarg.h>
 #include <fcntl.h>
@@ -15,9 +15,17 @@ __thread CPU *current_cpu;
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
+/* On the phone the log also goes to the app's run log, which its Help screen shows and copies. */
+FILE *rt_log_file;
+static void log_to_file(const char *prefix, const char *fmt, va_list ap) {
+    if (!rt_log_file) return;
+    fputs(prefix, rt_log_file); vfprintf(rt_log_file, fmt, ap); fputc('\n', rt_log_file); fflush(rt_log_file);
+}
+
 void rt_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
 #ifdef __ANDROID__
+    va_list again; va_copy(again, ap); log_to_file("", fmt, again); va_end(again);
     __android_log_vprint(ANDROID_LOG_INFO, "PocketPearNative", fmt, ap);
 #else
     vfprintf(stderr, fmt, ap); fputc('\n', stderr);
@@ -48,6 +56,7 @@ static void print_stack(CPU *c) {
 void rt_fatal(CPU *c, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
 #ifdef __ANDROID__
+    va_list again; va_copy(again, ap); log_to_file("FATAL: ", fmt, again); va_end(again);
     __android_log_vprint(ANDROID_LOG_ERROR, "PocketPearNative", fmt, ap);
 #else
     fprintf(stderr, "FATAL: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
@@ -231,10 +240,11 @@ static const char *import_name_of(uint32_t slot) {
 
 /* imported data symbols the game reads through a pointer */
 typedef struct { const char *name; uint32_t addr; } DataSym;
-static DataSym data_syms[256];
+static DataSym data_syms[1024];
 static unsigned data_sym_count;
 
 void rt_define_data(const char *name, uint32_t addr) {
+    if (data_sym_count == 1024) rt_fatal(NULL, "too many data symbols");
     data_syms[data_sym_count++] = (DataSym){name, addr};
 }
 
@@ -248,7 +258,16 @@ uint32_t import_address(const char *name) {
         int meta = name[6] == 'M';
         uint32_t cls = objc_class(name + (meta ? 18 : 14));
         if (cls) return meta ? LD32(cls) : cls;
-        rt_log("note: the game uses the class %s, which the runtime does not have", name);
+        /* a class the runtime doesn't have yet: an empty stand-in, so objects of it exist and each
+         * method the game sends shows up as "not implemented" instead of the whole object being nil */
+        const char *cn = name + (meta ? 18 : 14);
+        size_t l = strlen(cn);
+        int view = !strncmp(cn, "UI", 2) && ((l > 4 && !strcmp(cn + l - 4, "View")) || strstr(cn, "Button")
+                   || strstr(cn, "Label") || strstr(cn, "Field") || strstr(cn, "Control"));
+        int controller = !strncmp(cn, "UI", 2) && strstr(cn, "Controller");
+        cls = native_class_addr(native_class(cn, view ? "UIView" : controller && objc_class("UIViewController") ? "UIViewController" : "NSObject", 64));
+        rt_log("note: the game uses the class %s, which the runtime does not have: an empty stand-in", cn);
+        return meta ? LD32(cls) : cls;
     }
     for (unsigned i = 0; i < data_sym_count; i++)
         if (!strcmp(data_syms[i].name, name)) return data_syms[i].addr;
@@ -312,6 +331,10 @@ void load_image(const char *exe) {
     for (unsigned i = 0; i < G->extrel_count; i++) {
         const ImportRef *r = &G->extrels[i];
         ST32(r->addr, LD32(r->addr) + import_address(r->name));
+    }
+    for (unsigned i = 0; i < G->own_count; i++) {
+        const OwnBinding *o = &G->own[i];
+        ST32(o->addr, (o->add ? LD32(o->addr) : 0) + o->value);
     }
     (void)import_name_of;
 }

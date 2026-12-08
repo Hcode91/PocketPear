@@ -2,28 +2,20 @@
 Types: i = int/enum, f = float, p = pointer into guest memory. Functions in SPECIAL are written by hand
 in gl.c."""
 FUNCS = '''
-v glActiveTexture i
 v glAlphaFunc i f
-v glBindTexture i i
 v glBlendEquationOES i
 v glBlendFunc i i
 v glClearColor f f f f
 v glClearStencil i
-v glClientActiveTexture i
 v glClipPlanef i p
 v glColor4f f f f f
 v glColorMask i i i i
-v glColorPointer i i i p
+v glColorPointer i i i a
 v glCullFace i
-v glDeleteTextures i p
 v glDepthFunc i
 v glDepthMask i
 v glDepthRangef f f
-v glDisable i
 v glDisableClientState i
-v glDrawArrays i i i
-v glDrawElements i i i p
-v glEnable i
 v glEnableClientState i
 v glFogf i f
 v glFogfv i p
@@ -38,13 +30,10 @@ v glLightModelfv i p
 v glLightf i i f
 v glLightfv i i p
 v glLineWidth f
-v glLoadIdentity
-v glLoadMatrixf p
 v glMaterialfv i i p
-v glMatrixMode i
 v glMultMatrixf p
 v glNormal3f f f f
-v glNormalPointer i i p
+v glNormalPointer i i a
 v glOrthof f f f f f f
 v glPixelStorei i i
 v glPointSize f
@@ -56,19 +45,28 @@ v glScalef f f f
 v glStencilFunc i i i
 v glStencilMask i
 v glStencilOp i i i
-v glTexCoordPointer i i i p
+v glTexCoordPointer i i i a
 v glTexEnvf i i f
 v glTexEnvfv i i p
 v glTexEnvi i i i
 v glTexImage2D i i i i i i i i p
-v glTexParameterf i i f
 v glTexParameterfv i i p
-v glTexParameteri i i i
 v glTexSubImage2D i i i i i i i i p
 v glTranslatef f f f
-v glVertexPointer i i i p
+v glVertexPointer i i i a
+v glDeleteBuffers i p
+v glGenBuffers i p
+v glBufferData i i p i
+v glBufferSubData i i i p
+v glFinish
+v glHint i i
+v glShadeModel i
+v glMaterialf i i f
+v glClearDepthf f
+v glFramebufferTexture2DOES i i i i i
 '''
-CT = {'i': 'uint32_t', 'f': 'float', 'p': 'void *'}
+# a / e: a pointer, or an offset into the bound array / element buffer (gl.c's gl_aptr / gl_eptr)
+CT = {'i': 'uint32_t', 'f': 'float', 'p': 'void *', 'a': 'void *', 'e': 'void *'}
 
 
 def main():
@@ -85,15 +83,27 @@ def main():
                 vals.append(f'ARG(c, {k})')
             elif a == 'f':
                 vals.append(f'ARGF(c, {k})')
+            elif a == 'a':
+                vals.append(f'gl_aptr(ARG(c, {k}))')
+            elif a == 'e':
+                vals.append(f'gl_eptr(ARG(c, {k}))')
             else:
-                vals.append(f'PTR(ARG(c, {k}))')
+                vals.append(f'(ARG(c, {k}) ? PTR(ARG(c, {k})) : NULL)')
         call = f'p_{name}({", ".join(vals)})'
         body = f'RET(c, {call});' if ret == 'i' else f'{call};'
         hook = 'gl_before_draw(); ' if name in ('glDrawArrays', 'glDrawElements') else ''
         tex = name in ('glTexImage2D',)
         if tex:
             body = 'gl_tex_image(c);'
-        out.append(f'void IMP__{name}(CPU *c) {{ {hook}{body} }}')
+        # texture units the GPU doesn't have (gl.c): their state is kept, not sent
+        guard = {'glTexEnvf': 'if (gl_server_virtual()) return; ', 'glTexEnvfv': 'if (gl_server_virtual() || (ARG(c, 0) == 0x8500 && !gl_has_lod_bias())) return; ',
+                 'glTexEnvi': 'if (gl_server_virtual()) return; ', 'glTexCoordPointer': 'if (gl_client_virtual()) return; ',
+                 'glEnableClientState': 'if (ARG(c, 0) == 0x8078 && gl_client_virtual()) return; ',
+                 'glDisableClientState': 'if (ARG(c, 0) == 0x8078 && gl_client_virtual()) return; '}.get(name, '')
+        if name in ('glTexSubImage2D', 'glTexParameterfv'):
+            body = f'gl_virtual_begin(); {body} gl_virtual_end();'
+        check = '' if name == 'glGetError' else f' if (frames_presented < 18000) gl_check_errors("{name}");'
+        out.append(f'void IMP__{name}(CPU *c) {{ gl_last_call = "{name}"; {guard}{hook}{body}{check} }}')
         table.append(name)
     out.append('void gl_tex_image(CPU *c);')
     out.append('void gl_before_draw(void);')
@@ -102,10 +112,14 @@ def main():
         out.append(f'  p_{n} = platform_gl_proc("{n}");')
     out.append('}')
     out.append('void gl_call_tex_image(uint32_t t, uint32_t l, uint32_t f, uint32_t w, uint32_t h, uint32_t b, '
-               'uint32_t ff, uint32_t ty, const void *px) { p_glTexImage2D(t, l, f, w, h, b, ff, ty, (void *)px); }')
+               'uint32_t ff, uint32_t ty, const void *px) { gl_note_level(t, l, w, h); p_glTexImage2D(t, l, f, w, h, b, ff, ty, (void *)px); '
+               'gl_check_errors("glTexImage2D"); }')
     # forward declare the before-draw hook before use
     src = '\n'.join(out)
-    src = src.replace('#include "rt.h"\n', '#include "rt.h"\nvoid gl_before_draw(void);\nvoid gl_tex_image(CPU *c);\n', 1)
+    src = src.replace('#include "rt.h"\n', '#include "rt.h"\nvoid gl_before_draw(void);\nvoid gl_tex_image(CPU *c);\n'
+                      'void *gl_aptr(uint32_t v);\nvoid *gl_eptr(uint32_t v);\nvoid gl_note_level(uint32_t, uint32_t, uint32_t, uint32_t);\n'
+                      'extern const char *gl_last_call;\nvoid gl_check_errors(const char *where); int gl_has_lod_bias(void); extern int frames_presented;\n'
+                      'int gl_server_virtual(void);\nint gl_client_virtual(void);\nvoid gl_virtual_begin(void);\nvoid gl_virtual_end(void);\n', 1)
     open('gl_gen.c', 'w').write(src + '\n')
 
 
