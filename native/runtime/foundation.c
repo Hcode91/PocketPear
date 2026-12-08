@@ -95,6 +95,12 @@ NM(s_init_bytes) {   /* initWithBytesNoCopy:length:encoding:freeWhenDone: */
     ST32(self + 4, 0x7c8); ST32(self + 8, buf); ST32(self + 12, len);
     if (LD32(c->r[13] + 4)) gfree(bytes);
 }
+NM(s_init_bytes_copy) {   /* initWithBytes:length:encoding: (UTF-16 isn't converted) */
+    uint32_t self = SELF, bytes = c->r[2], len = c->r[3];
+    uint32_t buf = gmalloc(len + 1);
+    memcpy(M + buf, M + bytes, len); M[buf + len] = 0;
+    ST32(self + 4, 0x7c8); ST32(self + 8, buf); ST32(self + 12, len);
+}
 NM(s_init_cstring) { uint32_t self = SELF; const char *s = STR(c->r[2]); size_t n = strlen(s);
     uint32_t buf = gmalloc((uint32_t)n + 1); memcpy(M + buf, s, n + 1);
     ST32(self + 4, 0x7c8); ST32(self + 8, buf); ST32(self + 12, (uint32_t)n); }
@@ -340,7 +346,7 @@ NM(rl_run_mode) {   /* runMode:beforeDate: one pass of the loop */
 }
 
 /* ------------------------------------------------------------------ bundles, files, URLs */
-static uint32_t url_with(const char *path) {
+uint32_t url_with(const char *path) {
     uint32_t o = objc_alloc(cls_url);
     ST32(o + 4, ns_string_new(path));
     return o;
@@ -396,6 +402,100 @@ IMP(_NSSearchPathForDirectoriesInDomains) {
     obj_release(s);
 }
 
+/* ------------------------------------------------------------------ user defaults
+ * Strings and numbers are kept in "<documents>/.ppn_defaults" (one "key\ttype\tvalue" line each);
+ * other objects are kept for the run only. */
+typedef struct Pref { char key[128]; char type; char text[512]; double num; uint32_t obj; } Pref;
+static Pref prefs[256];
+static int nprefs, prefs_loaded;
+static uint32_t cls_defaults, the_defaults;
+
+static void prefs_path(char *p, size_t n) { snprintf(p, n, "%s/.ppn_defaults", rt_documents_path); }
+static void prefs_load(void) {
+    if (prefs_loaded) return;
+    prefs_loaded = 1;
+    char p[1100]; prefs_path(p, sizeof p);
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char line[800];
+    while (nprefs < 256 && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        char *t1 = strchr(line, '\t'); if (!t1) continue; *t1++ = 0;
+        char *t2 = strchr(t1, '\t'); if (!t2) continue; *t2++ = 0;
+        Pref *q = &prefs[nprefs++]; memset(q, 0, sizeof *q);
+        snprintf(q->key, sizeof q->key, "%s", line); q->type = *t1;
+        if (q->type == 's') snprintf(q->text, sizeof q->text, "%s", t2); else q->num = atof(t2);
+    }
+    fclose(f);
+}
+static void prefs_save(void) {
+    char p[1100]; prefs_path(p, sizeof p);
+    FILE *f = fopen(p, "w"); if (!f) return;
+    for (int i = 0; i < nprefs; i++) {
+        Pref *q = &prefs[i];
+        if (q->type == 's') fprintf(f, "%s\ts\t%s\n", q->key, q->text);
+        else if (q->type == 'n') fprintf(f, "%s\tn\t%.17g\n", q->key, q->num);
+    }
+    fclose(f);
+}
+static Pref *pref_find(uint32_t key, int create) {
+    prefs_load();
+    if (!key) return NULL;
+    const char *k = ns_cstr(key);
+    for (int i = 0; i < nprefs; i++) if (!strcmp(prefs[i].key, k)) return &prefs[i];
+    if (!create || nprefs == 256) return NULL;
+    Pref *q = &prefs[nprefs++]; memset(q, 0, sizeof *q);
+    snprintf(q->key, sizeof q->key, "%s", k);
+    return q;
+}
+static void pref_clear(CPU *c, Pref *q) { if (q->obj) release_obj(c, q->obj); q->obj = 0; q->type = 0; }
+static double pref_number(Pref *q) { return !q ? 0 : q->type == 'n' ? q->num : q->type == 's' ? atof(q->text) : 0; }
+
+NM(ud_standard) {
+    if (!the_defaults) { the_defaults = objc_alloc(cls_defaults); prefs_load(); }
+    c->r[0] = the_defaults;
+}
+NM(ud_object) {
+    Pref *q = pref_find(c->r[2], 0);
+    if (!q || !q->type) c->r[0] = 0;
+    else if (q->type == 's') c->r[0] = ns_string(q->text);
+    else if (q->type == 'n') c->r[0] = ns_number_int((int)q->num);
+    else c->r[0] = q->obj;
+}
+NM(ud_string) { Pref *q = pref_find(c->r[2], 0); c->r[0] = q && q->type == 's' ? ns_string(q->text) : 0; }
+NM(ud_int) { c->r[0] = (uint32_t)(int)pref_number(pref_find(c->r[2], 0)); }
+NM(ud_bool) { c->r[0] = pref_number(pref_find(c->r[2], 0)) != 0; }
+NM(ud_float) { float v = (float)pref_number(pref_find(c->r[2], 0)); memcpy(&c->r[0], &v, 4); }
+NM(ud_set_object) {   /* setObject:forKey: */
+    uint32_t v = c->r[2];
+    Pref *q = pref_find(c->r[3], 1); if (!q) return;
+    pref_clear(c, q);
+    if (!v) return;
+    if (is_kind_of(v, cls_string)) { q->type = 's'; snprintf(q->text, sizeof q->text, "%s", ns_cstr(v)); }
+    else if (is_kind_of(v, cls_number)) { q->type = 'n'; q->num = (int)LD32(v + 4); }
+    else { q->type = 'o'; q->obj = v; obj_retain(v); }
+}
+static void ud_set_num(CPU *c, double v, uint32_t key) {
+    Pref *q = pref_find(key, 1); if (!q) return;
+    pref_clear(c, q); q->type = 'n'; q->num = v;
+}
+NM(ud_set_int) { ud_set_num(c, (int)c->r[2], c->r[3]); }
+NM(ud_set_bool) { ud_set_num(c, c->r[2] != 0, c->r[3]); }
+NM(ud_set_float) { float v; memcpy(&v, &c->r[2], 4); ud_set_num(c, v, c->r[3]); }
+NM(ud_remove) { Pref *q = pref_find(c->r[2], 0); if (q) pref_clear(c, q); }
+NM(ud_sync) { prefs_save(); c->r[0] = 1; }
+NM(ud_register) {   /* registerDefaults: -- values only fill keys that aren't set */
+    uint32_t d = c->r[2]; if (!d) return;
+    uint32_t n = LD32(d + 4), ka = LD32(LD32(d + 8) + 8), va = LD32(LD32(d + 12) + 8);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = LD32(ka + 4 * i), v = LD32(va + 4 * i);
+        Pref *q = pref_find(k, 0);
+        if (q && q->type) continue;
+        q = pref_find(k, 1); if (!q) break;
+        if (is_kind_of(v, cls_string)) { q->type = 's'; snprintf(q->text, sizeof q->text, "%s", ns_cstr(v)); }
+        else if (is_kind_of(v, cls_number)) { q->type = 'n'; q->num = (int)LD32(v + 4); }
+    }
+}
+
 /* ------------------------------------------------------------------ setup */
 NM(pool_init) { pool_push(); }
 NM(pool_release) { pool_pop(c); gfree(SELF); }
@@ -426,6 +526,7 @@ void foundation_setup(void) {
     DEF("+stringWithCString:", s_with_cstring);
     DEF("+stringWithFileSystemRepresentation:length:", s_with_fsrep);
     DEF("initWithBytesNoCopy:length:encoding:freeWhenDone:", s_init_bytes);
+    DEF("initWithBytes:length:encoding:", s_init_bytes_copy);
     DEF("initWithUTF8String:", s_init_cstring); DEF("initWithCString:encoding:", s_init_cstring); DEF("init", s_init);
     DEF("UTF8String", s_utf8); DEF("cStringUsingEncoding:", s_cstring_enc); DEF("cString", s_utf8);
     DEF("fileSystemRepresentation", s_utf8);
@@ -473,5 +574,12 @@ void foundation_setup(void) {
     DEF("copyPath:toPath:handler:", fm_copy);
     K = native_class("NSURL", "NSObject", 8); cls_url = native_class_addr(K);
     DEF("+URLWithString:", u_with_string); DEF("dealloc", u_dealloc);
+    K = native_class("NSUserDefaults", "NSObject", 8); cls_defaults = native_class_addr(K);
+    DEF("+standardUserDefaults", ud_standard); DEF("retain", o_self); DEF("release", o_init);
+    DEF("objectForKey:", ud_object); DEF("valueForKey:", ud_object); DEF("stringForKey:", ud_string);
+    DEF("integerForKey:", ud_int); DEF("boolForKey:", ud_bool); DEF("floatForKey:", ud_float);
+    DEF("setObject:forKey:", ud_set_object); DEF("setValue:forKey:", ud_set_object);
+    DEF("setInteger:forKey:", ud_set_int); DEF("setBool:forKey:", ud_set_bool); DEF("setFloat:forKey:", ud_set_float);
+    DEF("removeObjectForKey:", ud_remove); DEF("synchronize", ud_sync); DEF("registerDefaults:", ud_register);
     (void)cls_mstring; (void)cls_marray;
 }

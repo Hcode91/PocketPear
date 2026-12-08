@@ -13,7 +13,7 @@ v glClientActiveTexture i
 v glClipPlanef i p
 v glColor4f f f f f
 v glColorMask i i i i
-v glColorPointer i i i p
+v glColorPointer i i i a
 v glCullFace i
 v glDeleteTextures i p
 v glDepthFunc i
@@ -22,7 +22,7 @@ v glDepthRangef f f
 v glDisable i
 v glDisableClientState i
 v glDrawArrays i i i
-v glDrawElements i i i p
+v glDrawElements i i i e
 v glEnable i
 v glEnableClientState i
 v glFogf i f
@@ -44,7 +44,7 @@ v glMaterialfv i i p
 v glMatrixMode i
 v glMultMatrixf p
 v glNormal3f f f f
-v glNormalPointer i i p
+v glNormalPointer i i a
 v glOrthof f f f f f f
 v glPixelStorei i i
 v glPointSize f
@@ -56,7 +56,7 @@ v glScalef f f f
 v glStencilFunc i i i
 v glStencilMask i
 v glStencilOp i i i
-v glTexCoordPointer i i i p
+v glTexCoordPointer i i i a
 v glTexEnvf i i f
 v glTexEnvfv i i p
 v glTexEnvi i i i
@@ -66,9 +66,20 @@ v glTexParameterfv i i p
 v glTexParameteri i i i
 v glTexSubImage2D i i i i i i i i p
 v glTranslatef f f f
-v glVertexPointer i i i p
+v glVertexPointer i i i a
+v glDeleteBuffers i p
+v glGenBuffers i p
+v glBufferData i i p i
+v glBufferSubData i i i p
+v glFinish
+v glHint i i
+v glShadeModel i
+v glMaterialf i i f
+v glClearDepthf f
+v glFramebufferTexture2DOES i i i i i
 '''
-CT = {'i': 'uint32_t', 'f': 'float', 'p': 'void *'}
+# a / e: a pointer, or an offset into the bound array / element buffer (gl.c's gl_aptr / gl_eptr)
+CT = {'i': 'uint32_t', 'f': 'float', 'p': 'void *', 'a': 'void *', 'e': 'void *'}
 
 
 def main():
@@ -85,8 +96,12 @@ def main():
                 vals.append(f'ARG(c, {k})')
             elif a == 'f':
                 vals.append(f'ARGF(c, {k})')
+            elif a == 'a':
+                vals.append(f'gl_aptr(ARG(c, {k}))')
+            elif a == 'e':
+                vals.append(f'gl_eptr(ARG(c, {k}))')
             else:
-                vals.append(f'PTR(ARG(c, {k}))')
+                vals.append(f'(ARG(c, {k}) ? PTR(ARG(c, {k})) : NULL)')
         call = f'p_{name}({", ".join(vals)})'
         body = f'RET(c, {call});' if ret == 'i' else f'{call};'
         hook = 'gl_before_draw(); ' if name in ('glDrawArrays', 'glDrawElements') else ''
@@ -105,7 +120,8 @@ def main():
                'uint32_t ff, uint32_t ty, const void *px) { p_glTexImage2D(t, l, f, w, h, b, ff, ty, (void *)px); }')
     # forward declare the before-draw hook before use
     src = '\n'.join(out)
-    src = src.replace('#include "rt.h"\n', '#include "rt.h"\nvoid gl_before_draw(void);\nvoid gl_tex_image(CPU *c);\n', 1)
+    src = src.replace('#include "rt.h"\n', '#include "rt.h"\nvoid gl_before_draw(void);\nvoid gl_tex_image(CPU *c);\n'
+                      'void *gl_aptr(uint32_t v);\nvoid *gl_eptr(uint32_t v);\n', 1)
     open('gl_gen.c', 'w').write(src + '\n')
 
 

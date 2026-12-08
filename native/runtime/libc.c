@@ -1,6 +1,8 @@
 /* The C library, for the guest: strings, memory, stdio, files, maths, time. */
 #include "rt.h"
 #include <ctype.h>
+#include <math.h>
+#include <strings.h>
 #include <errno.h>
 #include <time.h>
 #include <sys/time.h>
@@ -523,3 +525,120 @@ IMP(_inet_ntoa) {
     RET(c, inet_buf);
 }
 IMP(_inet_ntop) { RET(c, 0); }
+
+/* ------------------------------------------------------------------ more of libc (Glyder 2) */
+IMP(_memchr) {
+    uint32_t s = ARG(c, 0), n = ARG(c, 2); uint8_t ch = (uint8_t)ARG(c, 1);
+    const uint8_t *p = n ? memchr(PTR(s), ch, n) : NULL;
+    RET(c, p ? s + (uint32_t)(p - (const uint8_t *)PTR(s)) : 0);
+}
+IMP(_strcasecmp) { RET(c, (uint32_t)strcasecmp(STR(ARG(c, 0)), STR(ARG(c, 1)))); }
+IMP(_sqrtf) { RETF(c, sqrtf(ARGF(c, 0))); }
+IMP(_atan) { RETD(c, atan(ARGD(c, 0))); }
+IMP(_gettimeofday) {
+    struct timeval tv; gettimeofday(&tv, NULL);
+    if (ARG(c, 0)) { ST32(ARG(c, 0), (uint32_t)tv.tv_sec); ST32(ARG(c, 0) + 4, (uint32_t)tv.tv_usec); }
+    RET(c, 0);
+}
+IMP(_rename) {
+    char a[1024], b[1024];
+    int r = rename(host_path(STR(ARG(c, 0)), a, sizeof a), host_path(STR(ARG(c, 1)), b, sizeof b));
+    if (r) set_errno(errno);
+    RET(c, (uint32_t)r);
+}
+IMP(_shutdown) { RET(c, 0); }
+IMP(_gethostbyaddr) { RET(c, 0); }
+IMP(___muldi3) { RET64(c, ARG64(c, 0) * ARG64(c, 2)); }
+
+/* C++ new[] / delete / delete[] */
+IMP(__Znwm) { RET(c, gmalloc(ARG(c, 0) ? ARG(c, 0) : 1)); }
+IMP(__Znam) { RET(c, gmalloc(ARG(c, 0) ? ARG(c, 0) : 1)); }
+IMP(__ZdlPv) { gfree(ARG(c, 0)); }
+IMP(__ZdaPv) { gfree(ARG(c, 0)); }
+IMP(___cxa_pure_virtual) { rt_fatal(c, "a pure virtual C++ function was called (from %08x)", c->r[14]); }
+IMP(___gxx_personality_sj0) { rt_fatal(c, "C++ exception handling is not supported yet (from %08x)", c->r[14]); }
+IMP(_dyld_stub_binder) { rt_fatal(c, "dyld_stub_binder called (from %08x)", c->r[14]); }
+
+/* setjmp answers 0; a longjmp back to it isn't supported yet (it would cross recompiled C frames) */
+IMP(_setjmp) { RET(c, 0); }
+IMP(__setjmp) { RET(c, 0); }
+IMP(_longjmp) { rt_fatal(c, "longjmp (from %08x) is not supported yet", c->r[14]); }
+IMP(__longjmp) { rt_fatal(c, "longjmp (from %08x) is not supported yet", c->r[14]); }
+
+/* wide strings: iOS's wchar_t is 4 bytes, like the host's; the code points are UTF-32 */
+static uint32_t wlen(uint32_t s) { uint32_t n = 0; while (LD32(s + 4 * n)) n++; return n; }
+IMP(_wcslen) { RET(c, wlen(ARG(c, 0))); }
+IMP(_wcscpy) { uint32_t d = ARG(c, 0), s = ARG(c, 1), k = 0; do ST32(d + 4 * k, LD32(s + 4 * k)); while (LD32(s + 4 * k++)); RET(c, d); }
+IMP(_wcsncpy) {
+    uint32_t d = ARG(c, 0), s = ARG(c, 1), n = ARG(c, 2), k = 0;
+    for (; k < n && LD32(s + 4 * k); k++) ST32(d + 4 * k, LD32(s + 4 * k));
+    for (; k < n; k++) ST32(d + 4 * k, 0);
+    RET(c, d);
+}
+IMP(_wcscat) { uint32_t d = ARG(c, 0), s = ARG(c, 1), e = d + 4 * wlen(d), k = 0; do ST32(e + 4 * k, LD32(s + 4 * k)); while (LD32(s + 4 * k++)); RET(c, d); }
+IMP(_wcscmp) {
+    uint32_t a = ARG(c, 0), b = ARG(c, 1);
+    for (;; a += 4, b += 4) { int32_t x = (int32_t)LD32(a), y = (int32_t)LD32(b); if (x != y || !x) { RET(c, (uint32_t)(x < y ? -1 : x > y)); return; } }
+}
+IMP(_wcsncmp) {
+    uint32_t a = ARG(c, 0), b = ARG(c, 1), n = ARG(c, 2);
+    for (; n; n--, a += 4, b += 4) { int32_t x = (int32_t)LD32(a), y = (int32_t)LD32(b); if (x != y || !x) { RET(c, (uint32_t)(x < y ? -1 : x > y)); return; } }
+    RET(c, 0);
+}
+IMP(_wcschr) { uint32_t s = ARG(c, 0), ch = ARG(c, 1); for (;; s += 4) { uint32_t v = LD32(s); if (v == ch) { RET(c, s); return; } if (!v) { RET(c, 0); return; } } }
+IMP(_wcsrchr) { uint32_t s = ARG(c, 0), ch = ARG(c, 1), r = 0; for (;; s += 4) { uint32_t v = LD32(s); if (v == ch) r = s; if (!v) break; } RET(c, ch ? r : s); }
+/* the C locale: bytes are code points (UTF-8 would need a locale the games don't set) */
+IMP(_mbstowcs) {
+    uint32_t d = ARG(c, 0), s = ARG(c, 1), n = ARG(c, 2), k = 0;
+    const uint8_t *p = PTR(s);
+    for (; (!d || k < n) && p[k]; k++) if (d) ST32(d + 4 * k, p[k]);
+    if (d && k < n) ST32(d + 4 * k, 0);
+    RET(c, k);
+}
+IMP(_wcstombs) {
+    uint32_t d = ARG(c, 0), s = ARG(c, 1), n = ARG(c, 2), k = 0;
+    for (; (!d || k < n); k++) {
+        uint32_t v = LD32(s + 4 * k);
+        if (!v) { if (d) *(uint8_t *)PTR(d + k) = 0; break; }
+        if (d) *(uint8_t *)PTR(d + k) = v < 256 ? (uint8_t)v : '?';
+    }
+    RET(c, k);
+}
+
+/* CC_MD5 (CommonCrypto) */
+static void md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
+    static const uint32_t K[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
+    static const uint8_t R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
+        5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21,
+        6, 10, 15, 21, 6, 10, 15, 21};
+    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    size_t total = ((len + 8) / 64 + 1) * 64;
+    uint8_t *m = calloc(total, 1);
+    memcpy(m, msg, len); m[len] = 0x80;
+    uint64_t bits = (uint64_t)len * 8; memcpy(m + total - 8, &bits, 8);
+    for (size_t o = 0; o < total; o += 64) {
+        uint32_t w[16]; memcpy(w, m + o, 64);
+        uint32_t a = h[0], b = h[1], cc = h[2], d = h[3];
+        for (int i = 0; i < 64; i++) {
+            uint32_t f; int g;
+            if (i < 16) { f = (b & cc) | (~b & d); g = i; }
+            else if (i < 32) { f = (d & b) | (~d & cc); g = (5 * i + 1) & 15; }
+            else if (i < 48) { f = b ^ cc ^ d; g = (3 * i + 5) & 15; }
+            else { f = cc ^ (b | ~d); g = (7 * i) & 15; }
+            uint32_t t = d; d = cc; cc = b;
+            uint32_t x = a + f + K[i] + w[g];
+            b = b + (x << R[i] | x >> (32 - R[i])); a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += cc; h[3] += d;
+    }
+    memcpy(out, h, 16); free(m);
+}
+IMP(_CC_MD5) { uint8_t d[16]; md5(PTR(ARG(c, 0)), ARG(c, 1), d); memcpy(PTR(ARG(c, 2)), d, 16); RET(c, ARG(c, 2)); }

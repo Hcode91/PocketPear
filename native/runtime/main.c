@@ -23,6 +23,7 @@ void rt_define_data_symbols(void) {
     uikit_setup();
     extern void text_setup(void); text_setup();
     extern void nib_setup(void); nib_setup();
+    extern void cf_setup(void); cf_setup();
     rt_define_data("__objc_empty_cache", objc_empty_word());
     rt_define_data("__objc_empty_vtable", objc_empty_word());
     libc_setup_stdio();
@@ -36,6 +37,23 @@ void rt_define_data_symbols(void) {
     rt_define_data("_kCFRunLoopCommonModes", ptr_to(ns_string_new("kCFRunLoopCommonModes")));
     rt_define_data("_NSDefaultRunLoopMode", ptr_to(ns_string_new("kCFRunLoopDefaultMode")));
     rt_define_data("_kEAGLColorFormatRGBA8", ptr_to(ns_string_new("EAGLColorFormatRGBA8")));
+    /* string constants from AVFoundation, MediaPlayer, CFNetwork and CoreFoundation */
+    static const char *const strs[] = {"_AVAudioSessionCategoryAmbient", "_AVAudioSessionCategorySoloAmbient",
+        "_AVAudioSessionCategoryPlayback", "_MPMediaItemPropertyGenre", "_MPMediaItemPropertyTitle",
+        "_MPMoviePlayerPlaybackDidFinishNotification", "_MPMusicPlayerControllerNowPlayingItemDidChangeNotification",
+        "_MPMusicPlayerControllerPlaybackStateDidChangeNotification", "_NSHTTPCookieDomain", "_NSHTTPCookieName",
+        "_NSHTTPCookiePath", "_NSHTTPCookieValue", "_NSLocalizedDescriptionKey", "_kCAGravityCenter",
+        "_kCFBundleVersionKey", "_kCFLocaleLanguageCode", "_kCFBundleIdentifierKey"};
+    for (unsigned k = 0; k < sizeof strs / sizeof *strs; k++) {
+        const char *v = strs[k] + 1;
+        if (!strncmp(v, "kCF", 3)) v += 1;          /* kCFBundleVersionKey's value is "CFBundleVersion" */
+        char buf[96]; snprintf(buf, sizeof buf, "%s", v);
+        size_t l = strlen(buf);
+        if (!strncmp(strs[k], "_kCFBundle", 10) && l > 3 && !strcmp(buf + l - 3, "Key")) buf[l - 3] = 0;
+        if (!strcmp(strs[k], "_kCFLocaleLanguageCode")) snprintf(buf, sizeof buf, "kCFLocaleLanguageCodeKey");
+        rt_define_data(strs[k], ptr_to(ns_string_new(buf)));
+    }
+    rt_define_data("_kEAGLColorFormatRGB565", ptr_to(ns_string_new("EAGLColorFormatRGB565")));
     rt_define_data("_kEAGLDrawablePropertyColorFormat", ptr_to(ns_string_new("EAGLDrawablePropertyColorFormat")));
     rt_define_data("_kEAGLDrawablePropertyRetainedBacking", ptr_to(ns_string_new("EAGLDrawablePropertyRetainedBacking")));
 }
@@ -57,6 +75,10 @@ int game_start(const char *game_so, const char *exe, const char *bundle, const c
     CPU *c = cpu_new();
     current_cpu = c;
     extern CPU *main_cpu_for_trace; main_cpu_for_trace = c;
+    /* an iPad-only game (UIDeviceFamily 2 alone) gets an iPad's 768x1024 screen */
+    extern int app_device_family(void); extern int ui_width, ui_height;
+    int family = app_device_family();
+    if ((family & 4) && !(family & 2)) { ui_width = 768; ui_height = 1024; rt_log("[ui] an iPad game: 768x1024 screen"); }
     int w, h; platform_window_size(&w, &h);
     gl_init();
     gl_set_logical(ui_width, ui_height);

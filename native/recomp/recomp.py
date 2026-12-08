@@ -8,6 +8,8 @@ to imported functions go to the native implementations in the runtime (IMP_<name
 Usage: recomp.py <executable> <output dir>
 """
 import array
+import bisect
+import functools
 import collections
 import os
 import struct
@@ -37,6 +39,8 @@ class Function:
         self.addrs = None           # the function's instruction addresses, kept between the two
         self.labels = {entry}
         self.tables = {}            # addr of the jump -> list of targets
+        self.switches = {}          # addr of a call to a ___switch helper -> its targets (the last: default)
+        self.far_jumps = set()      # Thumb bl used as a long branch inside the function
 
 
 class Recompiler:
@@ -50,8 +54,14 @@ class Recompiler:
         # bind to the game's own copy, as dyld does; Battlefield has 20,000 of them.
         self.own = self.m.own_definitions()
         self.funcs = dict(self.m.functions())
+        # where each symbol's function ends: the next symbol (for Thumb far jumps, below)
+        self.symbol_starts = sorted(self.funcs)
         self.thumb = self.m.thumb_functions()   # entries that are Thumb code
         self.pc_off = 8                         # what a read of pc adds to the instruction's address
+        # Thumb switch statements call a helper that reads a table placed right after the call and
+        # jumps into the caller: ___switch8 (signed byte offsets), ___switchu8, ___switch16, ___switch32
+        self.switch_helpers = {a: n[len('___switch'):] for a, n in self.funcs.items()
+                               if n in ('___switch8', '___switchu8', '___switch16', '___switch32')}
         self.problems = collections.Counter()
         if self.m.bind_addends:
             self.problems['bound pointer with an addend (left unbound)'] += len(self.m.bind_addends)
@@ -129,6 +139,23 @@ class Recompiler:
                             f.labels.add(t)
                             work.append(t)
                         end = i.cond == 14
+                    elif k == 'bl' and th and self.inside(f.entry, t):
+                        # Thumb-1's b reaches only 2 KB, so the compiler jumps further inside a function
+                        # with bl (the return address it leaves in lr is never used)
+                        f.far_jumps.add(a)
+                        f.labels.add(t)
+                        work.append(t)
+                        break
+                    elif t in self.switch_helpers and th:
+                        targets = self.switch_table(nxt, self.switch_helpers[t])
+                        if targets is None:
+                            self.problems['Thumb switch table not read'] += 1
+                            break
+                        f.switches[a] = targets
+                        for x in targets:
+                            f.labels.add(x)
+                            work.append(x)
+                        break
                     else:
                         calls.add((t, th != (k == 'blx_imm')))
                         f.labels.add(nxt)
@@ -265,11 +292,63 @@ class Recompiler:
                 out.extend('    ' + s for s in body)
                 out.append('  }')
             nxt = a + i.f.get('ilen', 4)
-            if nxt not in f.insns and not self.ends_flow(i):
+            if nxt not in f.insns and not self.ends_flow(i) and a not in f.switches and a not in f.far_jumps:
                 # flow runs past what we decoded (into another function, usually a shared tail)
                 out.append(f'  {self.target_call(nxt)} return;')
         out.append('}')
         out.append('')
+
+    def inside(self, entry, t):
+        """Whether t lies inside the function at entry (after its entry, before the next symbol)."""
+        if t <= entry or t in self.funcs and t in self.symbol_set:
+            return False
+        k = bisect.bisect_right(self.symbol_starts, entry)
+        end = self.symbol_starts[k] if k < len(self.symbol_starts) else self.text_hi
+        if t >= end:
+            return False
+        first = self.insn(t, True)          # a function (without a symbol) starts by saving lr
+        return not (first is not None and first.kind == 'stm' and first.rn == 13 and first.regs >> 14 & 1)
+
+    @functools.cached_property
+    def symbol_set(self):
+        return set(self.symbol_starts)
+
+    def switch_table(self, ret, kind):
+        """Targets of a ___switch helper called with return address ret (the table follows the call):
+        one per case, then the default."""
+        def byte(x):
+            w = self.word(x & ~3)
+            return None if w is None else (w >> 8 * (x & 3)) & 0xff
+        def half(x):
+            lo, hi = byte(x), byte(x + 1)
+            return None if lo is None or hi is None else lo | hi << 8
+        def sx(v, bits):
+            return v - (1 << bits) if v & (1 << (bits - 1)) else v
+        if kind in ('8', 'u8'):
+            n = byte(ret)
+            if n is None:
+                return None
+            offs = [byte(ret + 1 + k) for k in range(n + 1)]
+            if None in offs:
+                return None
+            return [ret + 2 * (sx(o, 8) if kind == '8' else o) for o in offs]
+        if kind == '16':
+            n = half(ret)
+            if n is None or n > 4096:
+                return None
+            offs = [half(ret + 2 + 2 * k) for k in range(n + 1)]
+            if None in offs:
+                return None
+            return [ret + 2 * sx(o, 16) for o in offs]
+        if kind == '32':
+            n = self.word(ret) if ret % 4 == 0 else None
+            if n is None or n > 4096:
+                return None
+            offs = [self.word(ret + 4 + 4 * k) for k in range(n + 1)]
+            if None in offs:
+                return None
+            return [(ret + 1 + sx(o, 32)) & ~1 & 0xffffffff for o in offs]
+        return None
 
     def ends_flow(self, i):
         if i.cond != 14:
@@ -299,6 +378,13 @@ class Recompiler:
         k = i.kind
         a = i.addr
         R = lambda r: self.reg(r, a)
+        if a in f.far_jumps:
+            return [f'c->r[14] = {a + 5:#x}u;', f'goto L_{i.target:x};']
+        if a in f.switches:
+            t = f.switches[a]
+            out = [f'switch (c->r[0] < {len(t) - 1}u ? c->r[0] : {len(t) - 1}u) {{']
+            out += [f'  case {n}: goto L_{x:x};' for n, x in enumerate(t)]
+            return out + ['}']
         if k == 'nop':
             return []
         if k == 'dp':
@@ -310,6 +396,18 @@ class Recompiler:
         if k == 'bx':
             if i.rm == 14:
                 return ['return;']
+            if f.thumb:
+                # Thumb-1 functions that can't pop straight into pc (varargs ones) return with
+                # `pop {rX}; bx rX`: the popped word is the return address
+                # (an `add sp, #n` may come between, dropping the extra arguments)
+                for back in range(2, 10, 2):
+                    p = f.insns.get(a - back)
+                    if p is None:
+                        break
+                    if p.kind == 'ldm' and p.rn == 13 and p.wb and p.regs >> i.rm & 1:
+                        return ['return;']
+                    if p.f.get('rd') == i.rm or a - back in f.labels:
+                        break
             return self.pc_write(f, i, f'c->r[{i.rm}]')
         if k == 'blx_reg':
             return [f'{{ uint32_t t = c->r[{i.rm}]; c->r[14] = {self.return_address(f, i):#x}u; SP_SAVE(c); dispatch(c, t); SP_CHECK(c, {a:#x}u); }}']

@@ -31,8 +31,11 @@ here before releasing it (see *Releases* in the README).
   setters, are now part of the native player.
 - Compile to Native: the native player's messages now go to PocketPear's log (Help, then the
   run log), like the emulator's. Before, a native run left no log.
-- Glyder 2 starts natively but doesn't play yet: it needs more of iOS than the native player has
-  (table and web views, sliders, music and movie playback, networking among them).
+- Glyder 2 now plays natively: menus, the location map and flying a level, steered by tilting.
+  This needed iPad screens (768x1024), game settings saved between runs, touch positions
+  converted between views, Thumb code that jumps between functions and through switch tables,
+  OpenGL buffers, fixed-point and paletted textures, and silent stand-ins for its sound session
+  and music. Its music doesn't play yet.
 - Battlefield still doesn't run natively: it uses about 350 parts of iOS the native player
   doesn't have yet (its sound, networking and C++ exceptions among them), so it stops while
   starting. Keep it on **Run: Emulator**.

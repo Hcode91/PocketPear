@@ -78,6 +78,28 @@ NM(v_layer_class) { c->r[0] = cls_layer; }
 NM(v_layer) { c->r[0] = view_of(SELF)->layer; }
 NM(v_frame) { View *s = view_of(c->r[1]); put_floats(c->r[0], &s->frame.x, 4); }
 NM(v_bounds) { View *s = view_of(c->r[1]); put_floats(c->r[0], &s->bounds.x, 4); }
+/* a view's origin in window coordinates (transforms other than the frame aren't applied) */
+static void view_origin(uint32_t v, float *x, float *y) {
+    *x = *y = 0;
+    for (int depth = 0; v && depth < 64; depth++) {
+        View *s = view_of(v);
+        if (!s) break;
+        *x += s->frame.x - s->bounds.x; *y += s->frame.y - s->bounds.y;
+        v = s->superview;
+    }
+}
+/* convertPoint:toView: / convertPoint:fromView: (a CGPoint comes back through r0: out, r1: self,
+ * r3 and the stack: the point, then the other view) */
+static void convert_point(CPU *c, int to) {
+    float px = u2f(c->r[3]), py = u2f(LD32(c->r[13])), ax, ay, bx, by;
+    uint32_t other = LD32(c->r[13] + 4);
+    view_origin(c->r[1], &ax, &ay);
+    view_origin(other, &bx, &by);
+    float r[2] = {to ? px + ax - bx : px + bx - ax, to ? py + ay - by : py + by - ay};
+    put_floats(c->r[0], r, 2);
+}
+NM(v_convert_to) { convert_point(c, 1); }
+NM(v_convert_from) { convert_point(c, 0); }
 NM(v_set_frame) { Rect r = {argf(c, 2), argf(c, 3), argf(c, 4), argf(c, 5)}; view_set_frame(view_of(SELF), r); }
 NM(v_set_bounds) { View *s = view_of(SELF); s->bounds = (Rect){argf(c, 2), argf(c, 3), argf(c, 4), argf(c, 5)}; }
 NM(v_center) { View *s = view_of(c->r[1]); float p[2] = {s->frame.x + s->frame.w / 2, s->frame.y + s->frame.h / 2}; put_floats(c->r[0], p, 2); }
@@ -185,7 +207,7 @@ NM(scr_scale) { RETF(c, 1.0f); }
 NM(dev_current) { static uint32_t d; if (!d) d = objc_alloc(objc_class("UIDevice")); c->r[0] = d; }
 NM(dev_version) { c->r[0] = ns_string("3.1.3"); }
 NM(dev_name) { c->r[0] = ns_string("iPhone OS"); }
-NM(dev_model) { c->r[0] = ns_string("iPhone"); }
+NM(dev_model) { c->r[0] = ns_string(ui_width == 768 ? "iPad" : "iPhone"); }
 NM(dev_orient) { c->r[0] = 1; }
 
 /* ------------------------------------------------------------------ accelerometer */
@@ -368,7 +390,8 @@ void uikit_setup(void) {
     DEF("becomeFirstResponder", v_yes); DEF("resignFirstResponder", v_yes);
     K = native_class("UIView", "UIResponder", 8); cls_view = native_class_addr(K);
     DEF("+layerClass", v_layer_class); DEF("initWithFrame:", v_init_with_frame); DEF("initWithCoder:", v_init_with_coder); DEF("init", v_init);
-    DEF("layer", v_layer); DEF("frame", v_frame); DEF("bounds", v_bounds); DEF("setFrame:", v_set_frame);
+    DEF("layer", v_layer); DEF("frame", v_frame); DEF("bounds", v_bounds);
+    DEF("convertPoint:toView:", v_convert_to); DEF("convertPoint:fromView:", v_convert_from); DEF("setFrame:", v_set_frame);
     DEF("setBounds:", v_set_bounds); DEF("center", v_center); DEF("setCenter:", v_set_center);
     DEF("transform", v_transform); DEF("setTransform:", v_set_transform); DEF("alpha", v_alpha);
     DEF("setAlpha:", v_set_alpha); DEF("setHidden:", v_set_hidden); DEF("setMultipleTouchEnabled:", v_set_multitouch);

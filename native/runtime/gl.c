@@ -107,12 +107,48 @@ void IMP__glReadPixels(CPU *c) {
                    ARG(c, 4), ARG(c, 5), PTR(LD32(c->r[13] + 8)));
 }
 
+/* OES_compressed_paletted_texture: a palette, then indices (4 or 8 bits) for each level; a level of
+ * -n means n+1 mipmap levels follow. Decoded to RGBA. */
+static void paletted(uint32_t target, int32_t level, uint32_t fmt, uint32_t w, uint32_t h, const uint8_t *d) {
+    int four = fmt <= 0x8B94, kind = (fmt - 0x8B90) % 5;      /* RGB8, RGBA8, R5G6B5, RGBA4, RGB5A1 */
+    int entries = four ? 16 : 256, esize = kind == 0 ? 3 : kind == 1 ? 4 : 2;
+    uint8_t pal[256][4];
+    for (int i = 0; i < entries; i++) {
+        const uint8_t *e = d + i * esize;
+        uint16_t v = (uint16_t)(e[0] | e[1] << 8);
+        switch (kind) {
+        case 0: pal[i][0] = e[0]; pal[i][1] = e[1]; pal[i][2] = e[2]; pal[i][3] = 255; break;
+        case 1: memcpy(pal[i], e, 4); break;
+        case 2: pal[i][0] = (uint8_t)((v >> 11) * 255 / 31); pal[i][1] = (uint8_t)((v >> 5 & 63) * 255 / 63);
+                pal[i][2] = (uint8_t)((v & 31) * 255 / 31); pal[i][3] = 255; break;
+        case 3: pal[i][0] = (uint8_t)((v >> 12) * 17); pal[i][1] = (uint8_t)((v >> 8 & 15) * 17);
+                pal[i][2] = (uint8_t)((v >> 4 & 15) * 17); pal[i][3] = (uint8_t)((v & 15) * 17); break;
+        default: pal[i][0] = (uint8_t)((v >> 11) * 255 / 31); pal[i][1] = (uint8_t)((v >> 6 & 31) * 255 / 31);
+                pal[i][2] = (uint8_t)((v >> 1 & 31) * 255 / 31); pal[i][3] = (v & 1) ? 255 : 0; break;
+        }
+    }
+    const uint8_t *ix = d + entries * esize;
+    int levels = level <= 0 ? 1 - level : 1;
+    for (int lv = 0; lv < levels; lv++) {
+        uint32_t lw = w >> lv ? w >> lv : 1, lh = h >> lv ? h >> lv : 1, n = lw * lh;
+        uint8_t *rgba = malloc((size_t)n * 4);
+        for (uint32_t p = 0; p < n; p++) {
+            int k = four ? (p & 1 ? ix[p / 2] & 15 : ix[p / 2] >> 4) : ix[p];
+            memcpy(rgba + 4 * p, pal[k], 4);
+        }
+        ix += four ? (n + 1) / 2 : n;
+        gl_call_tex_image(target, (uint32_t)(level > 0 ? level : lv), GL_RGBA, lw, lh, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        free(rgba);
+    }
+}
+
 void IMP__glCompressedTexImage2D(CPU *c) {
     uint32_t target = ARG(c, 0), level = ARG(c, 1), fmt = ARG(c, 2), w = ARG(c, 3), h = ARG(c, 4);
     uint32_t data = ARG(c, 7);
     int bpp = 0;
     if (fmt == 0x8C00 || fmt == 0x8C02) bpp = 4;      /* RGB / RGBA PVRTC 4bpp */
     if (fmt == 0x8C01 || fmt == 0x8C03) bpp = 2;
+    if (fmt >= 0x8B90 && fmt <= 0x8B99) { paletted(target, (int32_t)level, fmt, w, h, PTR(data)); return; }
     if (!bpp) { p_glCompressedTexImage2D(target, (GLint)level, fmt, (GLsizei)w, (GLsizei)h, 0, (GLsizei)ARG(c, 6), PTR(data)); return; }
     uint8_t *rgba = malloc((size_t)w * h * 4);
     pvrtc_decode(PTR(data), (int)w, (int)h, bpp, rgba);
@@ -138,3 +174,59 @@ void gl_before_draw(void) { }
 
 int frames_presented;
 int gl_present(void) { frames_presented++; return platform_frame(); }
+
+/* ------------------------------------------------------------------ buffer objects */
+static void (*p_glBindBuffer)(GLenum, GLuint);
+static uint32_t bound_array, bound_element;
+void IMP__glBindBuffer(CPU *c) {
+    uint32_t t = ARG(c, 0), b = ARG(c, 1);
+    if (t == GL_ARRAY_BUFFER) bound_array = b; else if (t == GL_ELEMENT_ARRAY_BUFFER) bound_element = b;
+    if (!p_glBindBuffer) p_glBindBuffer = platform_gl_proc("glBindBuffer");
+    p_glBindBuffer(t, b);
+}
+/* a vertex array / index "pointer" is an offset while a buffer is bound */
+void *gl_aptr(uint32_t v) { return bound_array ? (void *)(uintptr_t)v : v ? PTR(v) : NULL; }
+void *gl_eptr(uint32_t v) { return bound_element ? (void *)(uintptr_t)v : v ? PTR(v) : NULL; }
+
+void IMP__glScissor(CPU *c) {
+    p_glScissor(off_x + (int)((int)ARG(c, 0) * sc), off_y + (int)((int)ARG(c, 1) * sc),
+                (int)(ARG(c, 2) * sc + 0.5f), (int)(ARG(c, 3) * sc + 0.5f));
+}
+
+/* ------------------------------------------------------------------ the fixed-point (16.16) calls */
+static float X(uint32_t v) { return (float)(int32_t)v / 65536.0f; }
+#define GLP(ret, name, args) static ret (*q_##name) args; \
+    static ret (*get_##name(void)) args { if (!q_##name) q_##name = platform_gl_proc(#name); return q_##name; }
+GLP(void, glAlphaFunc, (GLenum, GLfloat)) GLP(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))
+GLP(void, glClearDepthf, (GLfloat)) GLP(void, glColor4f, (GLfloat, GLfloat, GLfloat, GLfloat))
+GLP(void, glDepthRangef, (GLfloat, GLfloat)) GLP(void, glFogf, (GLenum, GLfloat))
+GLP(void, glLightModelf, (GLenum, GLfloat)) GLP(void, glLoadMatrixf, (const GLfloat *))
+GLP(void, glMultMatrixf, (const GLfloat *)) GLP(void, glOrthof, (GLfloat, GLfloat, GLfloat, GLfloat, GLfloat, GLfloat))
+GLP(void, glRotatef, (GLfloat, GLfloat, GLfloat, GLfloat)) GLP(void, glScalef, (GLfloat, GLfloat, GLfloat))
+GLP(void, glTranslatef, (GLfloat, GLfloat, GLfloat)) GLP(void, glTexEnvi, (GLenum, GLenum, GLint))
+GLP(void, glTexEnvf, (GLenum, GLenum, GLfloat)) GLP(void, glTexParameteri, (GLenum, GLenum, GLint))
+void IMP__glAlphaFuncx(CPU *c) { get_glAlphaFunc()(ARG(c, 0), X(ARG(c, 1))); }
+void IMP__glClearColorx(CPU *c) { get_glClearColor()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
+void IMP__glClearDepthx(CPU *c) { get_glClearDepthf()(X(ARG(c, 0))); }
+void IMP__glColor4x(CPU *c) { get_glColor4f()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
+void IMP__glDepthRangex(CPU *c) { get_glDepthRangef()(X(ARG(c, 0)), X(ARG(c, 1))); }
+/* enum-valued parameters (fog mode, texture modes and filters) are passed unscaled */
+void IMP__glFogx(CPU *c) { uint32_t p = ARG(c, 0); get_glFogf()(p, p == GL_FOG_MODE ? (float)ARG(c, 1) : X(ARG(c, 1))); }
+void IMP__glLightModelx(CPU *c) { get_glLightModelf()(ARG(c, 0), (float)ARG(c, 1)); }
+static void matrix(uint32_t p, float m[16]) { for (int i = 0; i < 16; i++) m[i] = X(LD32(p + 4 * i)); }
+void IMP__glLoadMatrixx(CPU *c) { float m[16]; matrix(ARG(c, 0), m); get_glLoadMatrixf()(m); }
+void IMP__glMultMatrixx(CPU *c) { float m[16]; matrix(ARG(c, 0), m); get_glMultMatrixf()(m); }
+void IMP__glOrthox(CPU *c) { get_glOrthof()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3)), X(ARG(c, 4)), X(ARG(c, 5))); }
+void IMP__glRotatex(CPU *c) { get_glRotatef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
+void IMP__glScalex(CPU *c) { get_glScalef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2))); }
+void IMP__glTranslatex(CPU *c) { get_glTranslatef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2))); }
+void IMP__glTexEnvx(CPU *c) {
+    uint32_t p = ARG(c, 1), v = ARG(c, 2);
+    if (p == GL_TEXTURE_ENV_MODE || p == GL_COMBINE_RGB || p == GL_COMBINE_ALPHA || (p >= GL_SRC0_RGB && p <= GL_OPERAND2_ALPHA))
+        get_glTexEnvi()(ARG(c, 0), p, (GLint)v);
+    else get_glTexEnvf()(ARG(c, 0), p, X(v));
+}
+void IMP__glTexParameterx(CPU *c) { get_glTexParameteri()(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
+
+/* EAGLGetVersion(&major, &minor) */
+void IMP__EAGLGetVersion(CPU *c) { if (ARG(c, 0)) ST32(ARG(c, 0), 1); if (ARG(c, 1)) ST32(ARG(c, 1), 0); }

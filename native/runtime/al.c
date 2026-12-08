@@ -96,3 +96,10 @@ IMP(_alcDestroyContext) { if (get_alcDestroyContext()) get_alcDestroyContext()(u
 IMP(_alcGetCurrentContext) { RET(c, get_alcGetCurrentContext() ? wrap(get_alcGetCurrentContext()()) : 0x1fe); }
 IMP(_alcMakeContextCurrent) { RET(c, get_alcMakeContextCurrent() ? get_alcMakeContextCurrent()(unwrap(ARG(c, 0))) : 1); }
 IMP(_alcGetProcAddress) { RET(c, 0); }
+typedef void (*V_f)(float);
+F(alDopplerFactor, V_f) F(alSpeedOfSound, V_f) F(alcGetContextsDevice, P_p)
+IMP(_alDopplerFactor) { if (get_alDopplerFactor()) get_alDopplerFactor()(ARGF(c, 0)); }
+IMP(_alSpeedOfSound) { if (get_alSpeedOfSound()) get_alSpeedOfSound()(ARGF(c, 0)); }
+IMP(_alcGetContextsDevice) {
+    RET(c, get_alcGetContextsDevice() ? wrap(get_alcGetContextsDevice()(unwrap(ARG(c, 0)))) : 0x1ff);
+}

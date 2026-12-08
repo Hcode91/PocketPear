@@ -251,7 +251,7 @@ static char *read_file(const char *path, size_t *len) {
 
 /* a string value of the top-level dictionary in an XML or binary property list */
 static int bp_int(const uint8_t *p, int n) { uint64_t v = 0; for (int k = 0; k < n; k++) v = v << 8 | p[k]; return (int)v; }
-static int plist_string(const char *data, size_t len, const char *key, char *out, size_t n) {
+int plist_string(const char *data, size_t len, const char *key, char *out, size_t n) {
     const uint8_t *d = (const uint8_t *)data;
     if (len > 40 && !memcmp(d, "bplist00", 8)) {
         const uint8_t *t = d + len - 32;
@@ -294,6 +294,53 @@ static int plist_string(const char *data, size_t len, const char *key, char *out
     if (!e || (size_t)(e - p) >= n) return 0;
     memcpy(out, p, (size_t)(e - p)); out[e - p] = 0;
     return 1;
+}
+
+/* UIDeviceFamily as a bit mask (bit 1: iPhone, bit 2: iPad); 0 when absent */
+int app_device_family(void) {
+    char path[1100]; size_t len;
+    snprintf(path, sizeof path, "%s/Info.plist", rt_bundle_path);
+    char *data = read_file(path, &len);
+    if (!data) return 0;
+    int mask = 0;
+    const uint8_t *d = (const uint8_t *)data;
+    if (len > 40 && !memcmp(d, "bplist00", 8)) {
+        const uint8_t *t = d + len - 32;
+        int osz = t[6], rsz = t[7], nobj = bp_int(t + 8, 8), top = bp_int(t + 16, 8), toff = bp_int(t + 24, 8);
+        if (osz >= 1 && osz <= 8 && rsz >= 1 && rsz <= 8 && toff >= 8 && (size_t)toff + (size_t)nobj * osz <= len - 32) {
+            #define OFF(k) bp_int(d + toff + (size_t)(k) * osz, osz)
+            const uint8_t *o = d + OFF(top);
+            int cnt = o[0] & 15; const uint8_t *refs = o + 1;
+            if (cnt == 15) { int sz = 1 << (o[1] & 15); cnt = bp_int(o + 2, sz); refs = o + 2 + sz; }
+            for (int k = 0; (o[0] >> 4) == 0xd && k < cnt; k++) {
+                int kr = bp_int(refs + (size_t)k * rsz, rsz), vr = bp_int(refs + (size_t)(cnt + k) * rsz, rsz);
+                if (kr >= nobj || vr >= nobj) continue;
+                const uint8_t *ko = d + OFF(kr), *vo = d + OFF(vr);
+                if (ko[0] != 0x5e || memcmp(ko + 1, "UIDeviceFamily", 14)) continue;
+                if ((vo[0] >> 4) == 1) mask |= 1 << bp_int(vo + 1, 1 << (vo[0] & 15));
+                else if ((vo[0] >> 4) == 0xa) {
+                    int n = vo[0] & 15;
+                    for (int e = 0; e < n && e < 14; e++) {
+                        int er = bp_int(vo + 1 + (size_t)e * rsz, rsz);
+                        const uint8_t *eo = er < nobj ? d + OFF(er) : NULL;
+                        if (eo && (eo[0] >> 4) == 1) mask |= 1 << bp_int(eo + 1, 1 << (eo[0] & 15));
+                        if (eo && (eo[0] >> 4) == 5 && (eo[0] & 15) == 1) mask |= 1 << (eo[1] - '0');
+                    }
+                }
+            }
+            #undef OFF
+        }
+    } else {
+        const char *p = strstr(data, "<key>UIDeviceFamily</key>");
+        if (p) {
+            const char *e = strstr(p + 25, "</array>"), *q = p + 25;
+            const char *stop = e ? e : q + 64;
+            while ((q = strstr(q, "<integer>")) && q < stop) { mask |= 1 << atoi(q + 9); q += 9; }
+            if (!mask && (q = strstr(p + 25, "<string>")) && q < stop) mask |= 1 << atoi(q + 8);
+        }
+    }
+    free(data);
+    return mask;
 }
 
 int nib_load_main(CPU *c, uint32_t app) {
