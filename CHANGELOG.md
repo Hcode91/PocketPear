@@ -50,6 +50,11 @@ here before releasing it (see *Releases* in the README).
   low-level audio output (played through OpenAL), real threads with semaphores and timed waits,
   dates, locales and number scanning, mutable dictionaries and data, and Thumb switch tables
   reached through linker branch islands.
+- Compile to Native: games written for the iPhone's 8 texture units now draw correctly on GPUs with
+  fewer (Adreno has 2 under OpenGL ES 1). Battlefield resets all 8, and on the phone the commands
+  for units it doesn't have landed on unit 1 and wiped its texture: black foliage and smoke, a
+  missing menu label, a black box over a HUD icon. Units above the GPU's count are now kept by the
+  native player and not sent to the driver.
 - Compile to Native: the run log now names the phone's GPU and driver, and any GL error the
   driver reports with the call that caused it. On a phone, Battlefield draws some textures black
   and leaves out a menu label, which doesn't happen on desktop; this is to find out why.

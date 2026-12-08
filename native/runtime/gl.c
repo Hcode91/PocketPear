@@ -2,6 +2,9 @@
  * (the game draws for a 480x320 screen), queries, and PVRTC textures. */
 #include "rt.h"
 void gl_check_errors(const char *where);
+int gl_server_virtual(void);
+void gl_virtual_begin(void);
+void gl_virtual_end(void);
 #include <GLES/gl.h>
 #include <GLES/glext.h>
 
@@ -168,7 +171,7 @@ static void paletted(uint32_t target, int32_t level, uint32_t fmt, uint32_t w, u
 }
 
 void gl_note_level(uint32_t target, uint32_t level, uint32_t w, uint32_t h);
-void IMP__glCompressedTexImage2D(CPU *c) {
+static void compressed_tex_image(CPU *c) {
     uint32_t target = ARG(c, 0), level = ARG(c, 1), fmt = ARG(c, 2), w = ARG(c, 3), h = ARG(c, 4);
     uint32_t data = ARG(c, 7);
     int bpp = 0;
@@ -181,9 +184,10 @@ void IMP__glCompressedTexImage2D(CPU *c) {
     gl_call_tex_image(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     free(rgba);
 }
+void IMP__glCompressedTexImage2D(CPU *c) { gl_virtual_begin(); compressed_tex_image(c); gl_virtual_end(); }
 
 /* BGRA uploads (IMG_texture_format_BGRA8888) are swizzled to RGBA */
-void gl_tex_image(CPU *c) {
+static void tex_image(CPU *c) {
     uint32_t a[9]; for (int i = 0; i < 9; i++) a[i] = ARG(c, i);
     if (a[6] == 0x80E1 && a[8]) {     /* GL_BGRA */
         size_t n = (size_t)a[3] * a[4];
@@ -195,6 +199,7 @@ void gl_tex_image(CPU *c) {
     }
     gl_call_tex_image(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], PTR(a[8]));
 }
+void gl_tex_image(CPU *c) { gl_virtual_begin(); tex_image(c); gl_virtual_end(); }
 
 void gl_before_draw(void) { }
 
@@ -270,13 +275,14 @@ void IMP__glRotatex(CPU *c) { get_glRotatef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(
 void IMP__glScalex(CPU *c) { get_glScalef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2))); }
 void IMP__glTranslatex(CPU *c) { get_glTranslatef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2))); }
 void IMP__glTexEnvx(CPU *c) {
+    if (gl_server_virtual()) return;
     uint32_t p = ARG(c, 1), v = ARG(c, 2);
     if (p == GL_TEXTURE_ENV_MODE || p == GL_COMBINE_RGB || p == GL_COMBINE_ALPHA || (p >= GL_SRC0_RGB && p <= GL_OPERAND2_ALPHA))
         get_glTexEnvi()(ARG(c, 0), p, (GLint)v);
     else get_glTexEnvf()(ARG(c, 0), p, X(v));
 }
 static void tex_param(uint32_t target, uint32_t pname, int v);
-void IMP__glTexParameterx(CPU *c) { tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2)); get_glTexParameteri()(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
+void IMP__glTexParameterx(CPU *c) { tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2)); gl_virtual_begin(); get_glTexParameteri()(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); gl_virtual_end(); }
 
 /* EAGLGetVersion(&major, &minor) */
 void IMP__EAGLGetVersion(CPU *c) { if (ARG(c, 0)) ST32(ARG(c, 0), 1); if (ARG(c, 1)) ST32(ARG(c, 1), 0); }
@@ -336,8 +342,43 @@ static void tex_procs(void) {
     q_texparamf = platform_gl_proc("glTexParameterf"); q_drawarrays = platform_gl_proc("glDrawArrays");
     q_drawelements = platform_gl_proc("glDrawElements");
 }
-void IMP__glActiveTexture(CPU *c) { tex_procs(); int u = (int)ARG(c, 0) - GL_TEXTURE0; if (u >= 0 && u < 8) active_unit = u; q_active(ARG(c, 0)); }
-void IMP__glBindTexture(CPU *c) { tex_procs(); if (ARG(c, 0) == GL_TEXTURE_2D) unit_bound[active_unit] = ARG(c, 1); q_bind(ARG(c, 0), ARG(c, 1)); }
+/* Texture units the GPU doesn't have. A game written for 8 (the iPhone 3GS has 8) may reset all of
+ * them; on a GPU with 2 (Adreno under OpenGL ES 1) selecting unit 2 fails, and the commands meant for
+ * it land on unit 1, wiping its texture (Battlefield's HUD icons and foliage went black). So units
+ * above the GPU's count are virtual: their bindings and switches are kept here and not sent. */
+static int hw_units, real_unit, client_unit_now;
+static int units(void) {
+    if (!hw_units) {
+        GLint n = 0; p_glGetIntegerv(0x84E2 /* GL_MAX_TEXTURE_UNITS */, &n);
+        if (getenv("PPN_TEXTURE_UNITS")) n = atoi(getenv("PPN_TEXTURE_UNITS"));   /* to test a smaller GPU */
+        hw_units = n < 1 ? 1 : n > 8 ? 8 : n;
+    }
+    return hw_units;
+}
+int gl_server_virtual(void) { return active_unit >= units(); }
+int gl_client_virtual(void) { return client_unit_now >= units(); }
+/* a texture call on a virtual unit acts on its texture, bound for the moment on a real unit */
+void gl_virtual_begin(void) { if (gl_server_virtual()) { tex_procs(); q_bind(GL_TEXTURE_2D, unit_bound[active_unit]); } }
+void gl_virtual_end(void) { if (gl_server_virtual()) q_bind(GL_TEXTURE_2D, unit_bound[real_unit]); }
+void IMP__glActiveTexture(CPU *c) {
+    tex_procs();
+    int u = (int)ARG(c, 0) - GL_TEXTURE0;
+    if (u < 0 || u >= 8) { q_active(ARG(c, 0)); return; }
+    active_unit = u;
+    if (u < units()) { real_unit = u; q_active(ARG(c, 0)); }
+}
+void IMP__glClientActiveTexture(CPU *c) {
+    static void (*q_client)(GLenum);
+    if (!q_client) q_client = platform_gl_proc("glClientActiveTexture");
+    int u = (int)ARG(c, 0) - GL_TEXTURE0;
+    if (u >= 0 && u < 8) client_unit_now = u;
+    if (u < units()) q_client(ARG(c, 0));
+}
+void IMP__glBindTexture(CPU *c) {
+    tex_procs();
+    if (ARG(c, 0) == GL_TEXTURE_2D) unit_bound[active_unit] = ARG(c, 1);
+    if (!gl_server_virtual()) q_bind(ARG(c, 0), ARG(c, 1));
+}
 void IMP__glDeleteTextures(CPU *c) {
     tex_procs();
     uint32_t n = ARG(c, 0), p = ARG(c, 1);
@@ -350,26 +391,38 @@ static void tex_param(uint32_t target, uint32_t pname, int v) {
     if (pname == GL_TEXTURE_MIN_FILTER) t->min_filter = v;
     if (pname == 0x8191 /* GL_GENERATE_MIPMAP */) t->auto_mip = v != 0;
 }
-void IMP__glTexParameteri(CPU *c) { tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2)); q_texparami(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
-void IMP__glTexParameterf(CPU *c) { tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARGF(c, 2)); q_texparamf(ARG(c, 0), ARG(c, 1), ARGF(c, 2)); }
-void IMP__glEnable(CPU *c) { if (ARG(c, 0) == GL_TEXTURE_2D) unit_enabled[active_unit] = 1; p_glEnable(ARG(c, 0)); }
-void IMP__glDisable(CPU *c) { if (ARG(c, 0) == GL_TEXTURE_2D) unit_enabled[active_unit] = 0; p_glDisable(ARG(c, 0)); }
+void IMP__glTexParameteri(CPU *c) {
+    tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2));
+    gl_virtual_begin(); q_texparami(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); gl_virtual_end();
+}
+void IMP__glTexParameterf(CPU *c) {
+    tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARGF(c, 2));
+    gl_virtual_begin(); q_texparamf(ARG(c, 0), ARG(c, 1), ARGF(c, 2)); gl_virtual_end();
+}
+void IMP__glEnable(CPU *c) {
+    if (ARG(c, 0) == GL_TEXTURE_2D) { unit_enabled[active_unit] = 1; if (gl_server_virtual()) return; }
+    p_glEnable(ARG(c, 0));
+}
+void IMP__glDisable(CPU *c) {
+    if (ARG(c, 0) == GL_TEXTURE_2D) { unit_enabled[active_unit] = 0; if (gl_server_virtual()) return; }
+    p_glDisable(ARG(c, 0));
+}
 /* switches off, for one draw, units whose texture is incomplete; returns the ones it switched off */
 static int skip_incomplete(void) {
     int off = 0;
-    for (int u = 0; u < 8; u++)
+    for (int u = 0; u < units(); u++)
         if (unit_enabled[u] && !tex_complete(unit_bound[u])) {
             static int told;
             if (told++ < 5) rt_log("[gl] texture %u on unit %d is incomplete: that unit is skipped, as OpenGL ES says", unit_bound[u], u);
             q_active(GL_TEXTURE0 + (GLenum)u); p_glDisable(GL_TEXTURE_2D); off |= 1 << u;
         }
-    if (off) q_active(GL_TEXTURE0 + (GLenum)active_unit);
+    if (off) q_active(GL_TEXTURE0 + (GLenum)real_unit);
     return off;
 }
 static void restore_units(int off) {
     if (!off) return;
     for (int u = 0; u < 8; u++) if (off & (1 << u)) { q_active(GL_TEXTURE0 + (GLenum)u); p_glEnable(GL_TEXTURE_2D); }
-    q_active(GL_TEXTURE0 + (GLenum)active_unit);
+    q_active(GL_TEXTURE0 + (GLenum)real_unit);
 }
 void IMP__glDrawArrays(CPU *c) { tex_procs(); gl_before_draw(); int off = skip_incomplete(); q_drawarrays(ARG(c, 0), (GLint)ARG(c, 1), (GLsizei)ARG(c, 2)); restore_units(off); }
 void IMP__glDrawElements(CPU *c) {
