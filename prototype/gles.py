@@ -169,7 +169,7 @@ def bits_to_float(w):
 # picture and leave UIKit in portrait.
 KNOWN_TURNS = {
     'jp.co.capcom.residentevil.en': 'ccw',     # Resident Evil Degeneration
-    'com.gameloft.ASPHALT4': 'ccw',            # Asphalt 4: waits for the device to be turned
+    'com.gameloft.ASPHALT4': 'cw',             # Asphalt 4: waits for the device to be turned
 }
 
 # The guest's OpenGL ES. Each glXxx method below stands in for the guest function of that name: it

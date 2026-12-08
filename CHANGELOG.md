@@ -76,7 +76,7 @@ here before releasing it (see *Releases* in the README).
   the screen stays landscape, as movies were on the iPhone. The run log says the size the game draws
   at and how it is turned.
 - Asphalt 4 is shown turned to landscape (it waits for the phone to be turned, which PocketPear
-  doesn't report). If it comes out upside down, use the game's Turn option.
+  doesn't report), clockwise.
 - Games whose app holds code for several iPhone CPUs (a "universal" app) start again instead of
   stopping at once with `AssertionError: 0xbebafeca`. PocketPear now runs the code an iPhone 5
   would pick (armv7s, then armv7, then armv6).
