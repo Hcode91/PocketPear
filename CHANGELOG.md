@@ -55,6 +55,10 @@ here before releasing it (see *Releases* in the README).
   for units it doesn't have landed on unit 1 and wiped its texture: black foliage and smoke, a
   missing menu label, a black box over a HUD icon. Units above the GPU's count are now kept by the
   native player and not sent to the driver.
+- Compile to Native: a deleted texture is freed at the end of the frame, so the GPU driver can't hand
+  its name straight back for a new one while draws with the old one are still queued (Battlefield's
+  HUD icon showed as a black box). The run log now names the GL call behind any GL error for the
+  first five minutes, and the texture LOD bias call is skipped on GPUs that don't support it.
 - Compile to Native: the run log now names the phone's GPU and driver, and any GL error the
   driver reports with the call that caused it. On a phone, Battlefield draws some textures black
   and leaves out a menu label, which doesn't happen on desktop; this is to find out why.

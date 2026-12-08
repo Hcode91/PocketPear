@@ -1,6 +1,7 @@
 /* The GL calls that need more than a pointer translation: the window framebuffer, the viewport
  * (the game draws for a 480x320 screen), queries, and PVRTC textures. */
 #include "rt.h"
+const char *gl_last_call = "(none)";
 void gl_check_errors(const char *where);
 int gl_server_virtual(void);
 void gl_virtual_begin(void);
@@ -184,7 +185,7 @@ static void compressed_tex_image(CPU *c) {
     gl_call_tex_image(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     free(rgba);
 }
-void IMP__glCompressedTexImage2D(CPU *c) { gl_virtual_begin(); compressed_tex_image(c); gl_virtual_end(); }
+void IMP__glCompressedTexImage2D(CPU *c) { gl_last_call = "glCompressedTexImage2D"; gl_virtual_begin(); compressed_tex_image(c); gl_virtual_end(); }
 
 /* BGRA uploads (IMG_texture_format_BGRA8888) are swizzled to RGBA */
 static void tex_image(CPU *c) {
@@ -205,10 +206,12 @@ void gl_before_draw(void) { }
 
 int frames_presented;
 void gl_log_driver(void);
+void gl_flush_deleted(void);
+int gl_units_used(void);
 int gl_present(void) {
     if (!frames_presented) gl_log_driver();
     gl_check_errors(NULL);
-    frames_presented++; return platform_frame();
+    frames_presented++; int r = platform_frame(); gl_flush_deleted(); return r;
 }
 
 /* ------------------------------------------------------------------ buffer objects */
@@ -360,50 +363,70 @@ int gl_client_virtual(void) { return client_unit_now >= units(); }
 /* a texture call on a virtual unit acts on its texture, bound for the moment on a real unit */
 void gl_virtual_begin(void) { if (gl_server_virtual()) { tex_procs(); q_bind(GL_TEXTURE_2D, unit_bound[active_unit]); } }
 void gl_virtual_end(void) { if (gl_server_virtual()) q_bind(GL_TEXTURE_2D, unit_bound[real_unit]); }
-void IMP__glActiveTexture(CPU *c) {
+void IMP__glActiveTexture(CPU *c) { gl_last_call = "glActiveTexture";
     tex_procs();
     int u = (int)ARG(c, 0) - GL_TEXTURE0;
     if (u < 0 || u >= 8) { q_active(ARG(c, 0)); return; }
     active_unit = u;
     if (u < units()) { real_unit = u; q_active(ARG(c, 0)); }
 }
-void IMP__glClientActiveTexture(CPU *c) {
+void IMP__glClientActiveTexture(CPU *c) { gl_last_call = "glClientActiveTexture";
     static void (*q_client)(GLenum);
     if (!q_client) q_client = platform_gl_proc("glClientActiveTexture");
     int u = (int)ARG(c, 0) - GL_TEXTURE0;
     if (u >= 0 && u < 8) client_unit_now = u;
     if (u < units()) q_client(ARG(c, 0));
 }
-void IMP__glBindTexture(CPU *c) {
+void IMP__glBindTexture(CPU *c) { gl_last_call = "glBindTexture";
     tex_procs();
     if (ARG(c, 0) == GL_TEXTURE_2D) unit_bound[active_unit] = ARG(c, 1);
     if (!gl_server_virtual()) q_bind(ARG(c, 0), ARG(c, 1));
 }
-void IMP__glDeleteTextures(CPU *c) {
+/* Deleting a texture: OpenGL unbinds it from every unit, so the units' records do too. The real
+ * deletion waits for the end of the frame, so the driver cannot hand the same name straight back
+ * for a new texture while draws made with the old one are still queued (Battlefield deletes and
+ * rebuilds its HUD icons that way, and a phone driver showed the new one as a black box). */
+static GLuint *dead_tex; static uint32_t ndead, capdead;
+void IMP__glDeleteTextures(CPU *c) { gl_last_call = "glDeleteTextures";
     tex_procs();
     uint32_t n = ARG(c, 0), p = ARG(c, 1);
-    for (uint32_t k = 0; k < n; k++) { TexInfo *t = tex_info(LD32(p + 4 * k)); if (t) *t = (TexInfo){0, 0, 0, 0x2702, 0}; }
-    q_delete((GLsizei)n, p ? PTR(p) : NULL);
+    if (!p) return;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t name = LD32(p + 4 * k); if (!name) continue;
+        TexInfo *t = tex_info(name); if (t) *t = (TexInfo){0, 0, 0, 0x2702, 0};
+        for (int u = 0; u < 8; u++) if (unit_bound[u] == name) {
+            unit_bound[u] = 0;
+            if (u < units()) { q_active(GL_TEXTURE0 + (GLenum)u); q_bind(GL_TEXTURE_2D, 0); q_active(GL_TEXTURE0 + (GLenum)real_unit); }
+        }
+        if (ndead == capdead) { capdead = capdead ? capdead * 2 : 64; dead_tex = realloc(dead_tex, capdead * sizeof *dead_tex); }
+        dead_tex[ndead++] = name;
+    }
 }
+/* glTexEnv(GL_TEXTURE_FILTER_CONTROL_EXT, GL_TEXTURE_LOD_BIAS_EXT) needs an extension that ES 1.1
+ * drivers mostly lack; without it the call only raises GL_INVALID_ENUM, so it is left out */
+int gl_has_lod_bias(void) { static int k = -1; if (k < 0) { const GLubyte *(*gs)(GLenum) = platform_gl_proc("glGetString");
+    const char *e = (const char *)gs(GL_EXTENSIONS); k = e && strstr(e, "texture_lod_bias") != NULL; } return k; }
+int gl_units_used(void) { return units(); }
+void gl_flush_deleted(void) { if (ndead) { tex_procs(); q_delete((GLsizei)ndead, dead_tex); ndead = 0; } }
 static void tex_param(uint32_t target, uint32_t pname, int v) {
     if (target != GL_TEXTURE_2D) return;
     TexInfo *t = tex_info(unit_bound[active_unit]); if (!t) return;
     if (pname == GL_TEXTURE_MIN_FILTER) t->min_filter = v;
     if (pname == 0x8191 /* GL_GENERATE_MIPMAP */) t->auto_mip = v != 0;
 }
-void IMP__glTexParameteri(CPU *c) {
+void IMP__glTexParameteri(CPU *c) { gl_last_call = "glTexParameteri";
     tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2));
     gl_virtual_begin(); q_texparami(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); gl_virtual_end();
 }
-void IMP__glTexParameterf(CPU *c) {
+void IMP__glTexParameterf(CPU *c) { gl_last_call = "glTexParameterf";
     tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARGF(c, 2));
     gl_virtual_begin(); q_texparamf(ARG(c, 0), ARG(c, 1), ARGF(c, 2)); gl_virtual_end();
 }
-void IMP__glEnable(CPU *c) {
+void IMP__glEnable(CPU *c) { gl_last_call = "glEnable";
     if (ARG(c, 0) == GL_TEXTURE_2D) { unit_enabled[active_unit] = 1; if (gl_server_virtual()) return; }
     p_glEnable(ARG(c, 0));
 }
-void IMP__glDisable(CPU *c) {
+void IMP__glDisable(CPU *c) { gl_last_call = "glDisable";
     if (ARG(c, 0) == GL_TEXTURE_2D) { unit_enabled[active_unit] = 0; if (gl_server_virtual()) return; }
     p_glDisable(ARG(c, 0));
 }
@@ -424,8 +447,8 @@ static void restore_units(int off) {
     for (int u = 0; u < 8; u++) if (off & (1 << u)) { q_active(GL_TEXTURE0 + (GLenum)u); p_glEnable(GL_TEXTURE_2D); }
     q_active(GL_TEXTURE0 + (GLenum)real_unit);
 }
-void IMP__glDrawArrays(CPU *c) { tex_procs(); gl_before_draw(); int off = skip_incomplete(); q_drawarrays(ARG(c, 0), (GLint)ARG(c, 1), (GLsizei)ARG(c, 2)); restore_units(off); }
-void IMP__glDrawElements(CPU *c) {
+void IMP__glDrawArrays(CPU *c) { gl_last_call = "glDrawArrays"; tex_procs(); gl_before_draw(); int off = skip_incomplete(); q_drawarrays(ARG(c, 0), (GLint)ARG(c, 1), (GLsizei)ARG(c, 2)); restore_units(off); }
+void IMP__glDrawElements(CPU *c) { gl_last_call = "glDrawElements";
     tex_procs(); gl_before_draw(); int off = skip_incomplete();
     q_drawelements(ARG(c, 0), (GLsizei)ARG(c, 1), ARG(c, 2), gl_eptr(ARG(c, 3)));
     restore_units(off);
@@ -434,7 +457,7 @@ void IMP__glDrawElements(CPU *c) {
 /* ------------------------------------------------------------------ GL errors in the run log
  * Checked once a frame and after every texture upload, with the last GL call the game made, so a
  * driver that refuses something a game relies on shows up by name (the first 40, each kind once). */
-const char *gl_last_call = "(none)";
+
 void gl_check_errors(const char *where) {
     static unsigned (*ge)(void); static int told; static struct { unsigned e; const char *w; } seen[64]; static int ns;
     if (!ge) ge = (unsigned (*)(void))platform_gl_proc("glGetError");
@@ -456,4 +479,5 @@ void gl_log_driver(void) {
     GLint units = 0, size = 0;
     p_glGetIntegerv(0x84E2, &units); p_glGetIntegerv(GL_MAX_TEXTURE_SIZE, &size);
     rt_log("[gl] %s / %s / %s; %d texture units, textures up to %d", gs(GL_VENDOR), gs(GL_RENDERER), gs(GL_VERSION), units, size);
+    rt_log("[gl] runtime build 2026-12-08c: texture units above %d are kept by the player; GL errors checked after every call for the first 5 minutes; texture deletes wait for the end of the frame", gl_units_used());
 }
