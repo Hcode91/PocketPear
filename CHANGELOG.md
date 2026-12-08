@@ -35,7 +35,10 @@ here before releasing it (see *Releases* in the README).
   This needed iPad screens (768x1024), game settings saved between runs, touch positions
   converted between views, Thumb code that jumps between functions and through switch tables,
   OpenGL buffers, fixed-point and paletted textures, and silent stand-ins for its sound session
-  and music. Its music doesn't play yet.
+  and music. Its sound effects and music play through OpenAL.
+- Compile to Native: a game's sound and music now pause when you leave the game and resume when
+  you come back. Before, music kept playing in the background. The run log now says whether a
+  sound device opened.
 - Battlefield still doesn't run natively: it uses about 350 parts of iOS the native player
   doesn't have yet (its sound, networking and C++ exceptions among them), so it stops while
   starting. Keep it on **Run: Emulator**.

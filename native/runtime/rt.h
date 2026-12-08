@@ -65,4 +65,5 @@ uint32_t objc_send(CPU *c, uint32_t self, uint32_t sel, int nargs, ...);
 void platform_init(int width, int height);
 int platform_frame(void);             /* swaps the frame; returns 0 to quit */
 void *platform_gl_proc(const char *name);
+void al_pause(int paused);           /* pauses/resumes OpenAL with the app */
 double platform_time(void);

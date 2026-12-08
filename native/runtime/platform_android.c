@@ -179,6 +179,7 @@ JNIEXPORT void JNICALL JNIFN(nativeSurface)(JNIEnv *env, jobject self, jobject s
 JNIEXPORT void JNICALL JNIFN(nativePause)(JNIEnv *env, jobject self, jboolean p) {
     (void)env; (void)self;
     pthread_mutex_lock(&lock); paused = p; pthread_cond_broadcast(&cond); pthread_mutex_unlock(&lock);
+    al_pause(p);
 }
 
 JNIEXPORT void JNICALL JNIFN(nativeTouch)(JNIEnv *env, jobject self, jint id, jint action, jfloat x, jfloat y) {

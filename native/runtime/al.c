@@ -89,8 +89,22 @@ IMP(_alSourceStop) { if (get_alSourceStop()) get_alSourceStop()(ARG(c, 0)); }
 IMP(_alSourcef) { if (get_alSourcef()) get_alSourcef()(ARG(c, 0), ARG(c, 1), ARGF(c, 2)); }
 IMP(_alSourcefv) { if (get_alSourcefv()) get_alSourcefv()(ARG(c, 0), ARG(c, 1), PTR(ARG(c, 2))); }
 IMP(_alSourcei) { if (get_alSourcei()) get_alSourcei()(ARG(c, 0), ARG(c, 1), ARG(c, 2)); }
-IMP(_alcOpenDevice) { RET(c, get_alcOpenDevice() ? wrap(get_alcOpenDevice()(NULL)) : 0x1ff); }
-IMP(_alcCloseDevice) { RET(c, get_alcCloseDevice() ? get_alcCloseDevice()(unwrap(ARG(c, 0))) : 1); }
+static void *open_device;
+IMP(_alcOpenDevice) {
+    if (!get_alcOpenDevice()) { RET(c, 0x1ff); return; }
+    void *d = get_alcOpenDevice()(NULL);
+    rt_log("[al] %s", d ? "sound device open" : "no sound device: silent");
+    if (d) open_device = d;
+    RET(c, wrap(d));
+}
+/* called when the app goes to the background and comes back: OpenAL keeps mixing on its own
+ * thread, so without this a game's music would carry on playing while it's paused */
+void al_pause(int paused) {
+    if (!open_device || !have()) return;
+    void (*f)(void *) = (void (*)(void *))dlsym(al, paused ? "alcDevicePauseSOFT" : "alcDeviceResumeSOFT");
+    if (f) f(open_device);
+}
+IMP(_alcCloseDevice) { if (unwrap(ARG(c, 0)) == open_device) open_device = NULL; RET(c, get_alcCloseDevice() ? get_alcCloseDevice()(unwrap(ARG(c, 0))) : 1); }
 IMP(_alcCreateContext) { RET(c, get_alcCreateContext() ? wrap(get_alcCreateContext()(unwrap(ARG(c, 0)), NULL)) : 0x1fe); }
 IMP(_alcDestroyContext) { if (get_alcDestroyContext()) get_alcDestroyContext()(unwrap(ARG(c, 0))); }
 IMP(_alcGetCurrentContext) { RET(c, get_alcGetCurrentContext() ? wrap(get_alcGetCurrentContext()()) : 0x1fe); }
