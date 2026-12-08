@@ -4,6 +4,7 @@
  *   NATIVE_SECONDS=n   quit after n seconds (default 20)
  *   NATIVE_FRAMES=a,b  save those presented frames to /tmp/nf/frame_<n>.ppm
  *   NATIVE_TOUCH="t:x,y;t:x,y-x2,y2"  taps (or drags) at t seconds, in points
+ *     (in window pixels when NATIVE_TOUCH_WINDOW is set)
  *   NATIVE_TILT="t:x,y,z;..."  accelerometer from t seconds */
 #include "rt.h"
 #include <EGL/egl.h>
@@ -224,6 +225,10 @@ static void script_input(void) {
         float x, y, x2, y2;
         int n = sscanf(colon + 1, "%f,%f-%f,%f", &x, &y, &x2, &y2);
         static int id = 1; id++;
+        if (getenv("NATIVE_TOUCH_WINDOW")) {   /* window pixels, converted as a real tap would be */
+            void gl_to_logical(float, float, float *, float *);
+            gl_to_logical(x, y, &x, &y); if (n == 4) gl_to_logical(x2, y2, &x2, &y2);
+        }
         ui_touch(id, 0, x, y);
         if (n == 4) for (int k = 1; k <= 8; k++) ui_touch(id, 1, x + (x2 - x) * k / 8, y + (y2 - y) * k / 8);
         ui_touch(id, 2, n == 4 ? x2 : x, n == 4 ? y2 : y);

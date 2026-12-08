@@ -410,3 +410,19 @@ void nib_setup(void) {
     DEF("decodeFloatForKey:", d_float); DEF("decodeDoubleForKey:", d_double); DEF("containsValueForKey:", d_contains);
     DEF("allowsKeyedCoding", d_contains);
 }
+
+/* the orientation the app starts in (Info.plist UIInterfaceOrientation): 1 landscape with the home
+ * button on the right, -1 on the left, 0 portrait */
+int app_start_landscape(void) {
+    char path[1100], v[128]; size_t len;
+    snprintf(path, sizeof path, "%s/Info.plist", rt_bundle_path);
+    char *data = read_file(path, &len);
+    if (!data) return 0;
+    int found = plist_string(data, len, "UIInterfaceOrientation~ipad", v, sizeof v)
+             || plist_string(data, len, "UIInterfaceOrientation", v, sizeof v);
+    free(data);
+    if (!found) return 0;
+    if (strstr(v, "LandscapeRight")) return 1;
+    if (strstr(v, "LandscapeLeft")) return -1;
+    return 0;
+}

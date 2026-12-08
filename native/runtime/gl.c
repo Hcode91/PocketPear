@@ -26,16 +26,38 @@ static int log_w = 320, log_h = 480, surf_w = 320, surf_h = 480;
 static float sc = 1; static int off_x, off_y;
 static int vp[4];
 
+/* A landscape game that keeps a portrait screen draws its picture turned on its side and expects the
+ * iPhone to be held sideways. Then the picture is turned back for the landscape window: wanted_turn
+ * is 1 for "home button on the right" (the picture is turned anticlockwise), -1 for the left; it
+ * applies while the game's screen is portrait (turn). The turn is done in the projection matrix,
+ * with the viewport and scissor boxes turned to match, so nothing is drawn twice. */
+static int wanted_turn, turn;
+static int matrix_mode = GL_MODELVIEW;
+static void update_turn(void);
+
 void gl_set_surface(int w, int h) {
     surf_w = w; surf_h = h;
-    float sx = (float)w / log_w, sy = (float)h / log_h;
+    update_turn();
+    int dw = turn ? log_h : log_w, dh = turn ? log_w : log_h;   /* the picture as shown */
+    float sx = (float)w / dw, sy = (float)h / dh;
     sc = sx < sy ? sx : sy;
-    off_x = (int)((w - log_w * sc) / 2); off_y = (int)((h - log_h * sc) / 2);
+    off_x = (int)((w - dw * sc) / 2); off_y = (int)((h - dh * sc) / 2);
 }
 void gl_set_logical(int w, int h) { log_w = w; log_h = h; gl_set_surface(surf_w, surf_h); }
 void gl_logical(int *w, int *h) { *w = log_w; *h = log_h; }
 void gl_to_logical(float x, float y, float *lx, float *ly) {   /* window pixels (top-left origin) -> points */
-    *lx = (x - off_x) / sc; *ly = (y - off_y) / sc;
+    float dx = (x - off_x) / sc, dy = (y - off_y) / sc;      /* in the picture as shown */
+    if (turn > 0) { *lx = log_w - dy; *ly = dx; }
+    else if (turn < 0) { *lx = dy; *ly = log_h - dx; }
+    else { *lx = dx; *ly = dy; }
+}
+/* a box in the game's framebuffer (bottom-left origin) -> the window */
+static void box_to_window(int x, int y, int w, int h, int out[4]) {
+    int bx = x, by = y, bw = w, bh = h;
+    if (turn > 0) { bx = log_h - (y + h); by = x; bw = h; bh = w; }
+    else if (turn < 0) { bx = y; by = log_w - (x + w); bw = h; bh = w; }
+    out[0] = off_x + (int)(bx * sc); out[1] = off_y + (int)(by * sc);
+    out[2] = (int)(bw * sc + 0.5f); out[3] = (int)(bh * sc + 0.5f);
 }
 
 void gl_init(void) {
@@ -47,14 +69,16 @@ void gl_init(void) {
 
 void IMP__glViewport(CPU *c) {
     vp[0] = (int)ARG(c, 0); vp[1] = (int)ARG(c, 1); vp[2] = (int)ARG(c, 2); vp[3] = (int)ARG(c, 3);
-    p_glViewport(off_x + (int)(vp[0] * sc), off_y + (int)(vp[1] * sc), (int)(vp[2] * sc + 0.5f), (int)(vp[3] * sc + 0.5f));
+    int r[4]; box_to_window(vp[0], vp[1], vp[2], vp[3], r);
+    p_glViewport(r[0], r[1], r[2], r[3]);
 }
 
 /* clears fill the whole window, so the bars stay black; the game's clear covers only its area */
 void IMP__glClear(CPU *c) {
     int had = p_glIsEnabled(GL_SCISSOR_TEST);
     p_glEnable(GL_SCISSOR_TEST);
-    p_glScissor(off_x, off_y, (int)(log_w * sc + 0.5f), (int)(log_h * sc + 0.5f));
+    int r[4]; box_to_window(0, 0, log_w, log_h, r);
+    p_glScissor(r[0], r[1], r[2], r[3]);
     p_glClear(ARG(c, 0));
     if (!had) p_glDisable(GL_SCISSOR_TEST);
 }
@@ -189,8 +213,8 @@ void *gl_aptr(uint32_t v) { return bound_array ? (void *)(uintptr_t)v : v ? PTR(
 void *gl_eptr(uint32_t v) { return bound_element ? (void *)(uintptr_t)v : v ? PTR(v) : NULL; }
 
 void IMP__glScissor(CPU *c) {
-    p_glScissor(off_x + (int)((int)ARG(c, 0) * sc), off_y + (int)((int)ARG(c, 1) * sc),
-                (int)(ARG(c, 2) * sc + 0.5f), (int)(ARG(c, 3) * sc + 0.5f));
+    int r[4]; box_to_window((int)ARG(c, 0), (int)ARG(c, 1), (int)ARG(c, 2), (int)ARG(c, 3), r);
+    p_glScissor(r[0], r[1], r[2], r[3]);
 }
 
 /* ------------------------------------------------------------------ the fixed-point (16.16) calls */
@@ -214,7 +238,25 @@ void IMP__glDepthRangex(CPU *c) { get_glDepthRangef()(X(ARG(c, 0)), X(ARG(c, 1))
 void IMP__glFogx(CPU *c) { uint32_t p = ARG(c, 0); get_glFogf()(p, p == GL_FOG_MODE ? (float)ARG(c, 1) : X(ARG(c, 1))); }
 void IMP__glLightModelx(CPU *c) { get_glLightModelf()(ARG(c, 0), (float)ARG(c, 1)); }
 static void matrix(uint32_t p, float m[16]) { for (int i = 0; i < 16; i++) m[i] = X(LD32(p + 4 * i)); }
-void IMP__glLoadMatrixx(CPU *c) { float m[16]; matrix(ARG(c, 0), m); get_glLoadMatrixf()(m); }
+GLP(void, glMatrixMode, (GLenum)) GLP(void, glLoadIdentity, (void))
+/* loads m into the current matrix, turned when it is the projection */
+static void load_matrix(const float *m) {
+    if (!turn || matrix_mode != GL_PROJECTION) { if (m) get_glLoadMatrixf()(m); else get_glLoadIdentity()(); return; }
+    float id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}, out[16];
+    if (!m) m = id;
+    /* rows 0 and 1 of the result: anticlockwise x' = -y, y' = x; clockwise x' = y, y' = -x */
+    for (int col = 0; col < 4; col++) {
+        float x = m[col * 4], y = m[col * 4 + 1];
+        out[col * 4] = turn > 0 ? -y : y;
+        out[col * 4 + 1] = turn > 0 ? x : -x;
+        out[col * 4 + 2] = m[col * 4 + 2]; out[col * 4 + 3] = m[col * 4 + 3];
+    }
+    get_glLoadMatrixf()(out);
+}
+void IMP__glMatrixMode(CPU *c) { matrix_mode = (int)ARG(c, 0); get_glMatrixMode()(ARG(c, 0)); }
+void IMP__glLoadIdentity(CPU *c) { (void)c; load_matrix(NULL); }
+void IMP__glLoadMatrixf(CPU *c) { float m[16]; memcpy(m, PTR(ARG(c, 0)), 64); load_matrix(m); }
+void IMP__glLoadMatrixx(CPU *c) { float m[16]; matrix(ARG(c, 0), m); load_matrix(m); }
 void IMP__glMultMatrixx(CPU *c) { float m[16]; matrix(ARG(c, 0), m); get_glMultMatrixf()(m); }
 void IMP__glOrthox(CPU *c) { get_glOrthof()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3)), X(ARG(c, 4)), X(ARG(c, 5))); }
 void IMP__glRotatex(CPU *c) { get_glRotatef()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
@@ -230,3 +272,7 @@ void IMP__glTexParameterx(CPU *c) { get_glTexParameteri()(ARG(c, 0), ARG(c, 1), 
 
 /* EAGLGetVersion(&major, &minor) */
 void IMP__EAGLGetVersion(CPU *c) { if (ARG(c, 0)) ST32(ARG(c, 0), 1); if (ARG(c, 1)) ST32(ARG(c, 1), 0); }
+
+/* the turn follows the app's orientation; called when it changes */
+void gl_set_orientation(int landscape) { wanted_turn = landscape; gl_set_surface(surf_w, surf_h); }
+static void update_turn(void) { turn = log_w < log_h ? wanted_turn : 0; }

@@ -38,10 +38,7 @@ v glLightModelfv i p
 v glLightf i i f
 v glLightfv i i p
 v glLineWidth f
-v glLoadIdentity
-v glLoadMatrixf p
 v glMaterialfv i i p
-v glMatrixMode i
 v glMultMatrixf p
 v glNormal3f f f f
 v glNormalPointer i i a

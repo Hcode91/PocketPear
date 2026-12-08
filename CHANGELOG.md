@@ -36,6 +36,10 @@ here before releasing it (see *Releases* in the README).
   converted between views, Thumb code that jumps between functions and through switch tables,
   OpenGL buffers, fixed-point and paletted textures, and silent stand-ins for its sound session
   and music. Its sound effects and music play through OpenAL.
+- Compile to Native: landscape games that keep a portrait screen and draw their picture on its
+  side (Glyder 2, and iPad games in general) are now turned the right way up and fill the
+  landscape screen, with taps turned to match. Before, the picture showed small, sideways or
+  upside down.
 - Compile to Native: a game's sound and music now pause when you leave the game and resume when
   you come back. Before, music kept playing in the background. The run log now says whether a
   sound device opened.

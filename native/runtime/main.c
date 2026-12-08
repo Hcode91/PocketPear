@@ -81,6 +81,10 @@ int game_start(const char *game_so, const char *exe, const char *bundle, const c
     if ((family & 4) && !(family & 2)) { ui_width = 768; ui_height = 1024; rt_log("[ui] an iPad game: 768x1024 screen"); }
     int w, h; platform_window_size(&w, &h);
     gl_init();
+    extern int app_start_landscape(void); extern void gl_set_orientation(int);
+    int land = app_start_landscape();
+    if (land) rt_log("[ui] starts in landscape (home button on the %s)", land > 0 ? "right" : "left");
+    gl_set_orientation(land);
     gl_set_logical(ui_width, ui_height);
     gl_set_surface(w, h);
     if (chdir(bundle)) rt_log("cannot chdir to %s", bundle);

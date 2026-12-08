@@ -188,7 +188,12 @@ static App app_state = {0, 1, 0, 0, 0};
 NM(a_shared) { c->r[0] = ui_app; }
 NM(a_delegate) { c->r[0] = app_state.delegate; }
 NM(a_set_delegate) { app_state.delegate = c->r[2]; }
-NM(a_set_orient) { app_state.orientation = (int)c->r[2]; rt_log("[ui] status bar orientation %d", (int)c->r[2]); }
+NM(a_set_orient) {
+    extern void gl_set_orientation(int);
+    int o = (int)c->r[2];
+    app_state.orientation = o; rt_log("[ui] status bar orientation %d", o);
+    gl_set_orientation(o == 3 ? 1 : o == 4 ? -1 : 0);   /* UIInterfaceOrientationLandscapeRight / Left */
+}
 NM(a_orient) { c->r[0] = (uint32_t)app_state.orientation; }
 NM(a_set_hidden) { app_state.status_hidden = (int)c->r[2]; }
 NM(a_hidden) { c->r[0] = (uint32_t)app_state.status_hidden; }
