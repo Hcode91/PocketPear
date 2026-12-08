@@ -3,7 +3,7 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
-## Unreleased
+## 0.5.0-alpha
 
 **Compile to Native** (experimental)
 - Long-press a game and choose **Compile to Native**. PocketPear translates the game's iPhone code
@@ -60,8 +60,7 @@ here before releasing it (see *Releases* in the README).
   HUD icon showed as a black box). The run log now names the GL call behind any GL error for the
   first five minutes, and the texture LOD bias call is skipped on GPUs that don't support it.
 - Compile to Native: the run log now names the phone's GPU and driver, and any GL error the
-  driver reports with the call that caused it. On a phone, Battlefield draws some textures black
-  and leaves out a menu label, which doesn't happen on desktop; this is to find out why.
+  driver reports with the call that caused it.
 - Compile to Native: a texture unit whose texture is incomplete is now switched off for the draw,
   as OpenGL ES says, instead of leaving it to the driver (some phone drivers draw black).
 - Compile to Native: classes a game uses that the native player doesn't have yet are now empty
