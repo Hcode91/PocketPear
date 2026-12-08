@@ -68,6 +68,13 @@ here before releasing it (see *Releases* in the README).
   stand-ins instead of nil, so the run log names every missing method.
 
 **Games**
+- Infinity Blade II: shaders that set a global variable from a uniform (its light shafts) compile
+  on Android. Apple's compiler allowed it; Android's drivers refused the shader ("Only consts can
+  be used in a global initializer"). The setting now happens at the start of `main()` instead.
+- The screen turns to the shape of the game's picture, so a portrait game (1 vs 100) fills a
+  portrait screen instead of showing small in the middle of a landscape one.
+- Asphalt 4 is shown turned to landscape (it waits for the phone to be turned, which PocketPear
+  doesn't report). If it comes out upside down, use the game's Turn option.
 - Games whose app holds code for several iPhone CPUs (a "universal" app) start again instead of
   stopping at once with `AssertionError: 0xbebafeca`. PocketPear now runs the code an iPhone 5
   would pick (armv7s, then armv7, then armv6).
