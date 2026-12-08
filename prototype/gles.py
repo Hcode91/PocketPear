@@ -945,11 +945,14 @@ class GLES:
             if src:
                 lines = src.split(b'\n')
                 import re
+                shown = []
                 for m in re.finditer(rb'(\d+):(\d+)', log):
                     i = int(m.group(2))
-                    if 0 < i <= len(lines):
+                    if 0 < i <= len(lines) and i not in shown:
+                        shown.append(i)
                         print(f'[gles]   line {i}: {lines[i - 1].decode("utf-8", "replace").strip()[:200]}')
-                        break
+                        if len(shown) == 3:
+                            break
         elif n in (10, 100, 1000):
             print(f'[gles] {n} shaders or programs refused by the host so far')
 
@@ -1415,7 +1418,9 @@ def fix_shader(src):
 
 
 _GLSL_TYPES = rb'(?:float|int|bool|vec[234]|ivec[234]|bvec[234]|mat[234])'
-_GLOBAL_DECL = re.compile(rb'^(\s*)((?:(?:highp|mediump|lowp)\s+)?' + _GLSL_TYPES + rb')\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*$')
+# the type may also be a #define'd name, as in Unreal's shaders (half4, float3...)
+_GLOBAL_DECL = re.compile(rb'^(\s*)((?:const\s+)?(?:(?:highp|mediump|lowp)\s+)?[A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*$')
+_NOT_TYPES = {b'return', b'uniform', b'attribute', b'varying', b'precision', b'else', b'if', b'for', b'while'}
 _NAMED_DECL = re.compile(rb'^\s*(?:(?:uniform|attribute|varying|invariant)\s+)+(?:(?:highp|mediump|lowp)\s+)?\w+\s+([^;]+);')
 _IDENT = re.compile(rb'[A-Za-z_]\w*')
 
@@ -1454,10 +1459,12 @@ def hoist_global_initializers(src):
                     if n:
                         nonconst.add(n.group(0))
             m = _GLOBAL_DECL.match(ln.split(b'//')[0])
-            if m and not t.startswith(b'const'):
+            if m and m.group(2).split()[-1] not in _NOT_TYPES:
                 expr = m.group(4)
                 if any(w in nonconst for w in _IDENT.findall(expr)):
-                    lines[i] = m.group(1) + m.group(2) + b' ' + m.group(3) + b';'
+                    # a const that isn't constant loses the const, as it has to be assigned later
+                    decl = re.sub(rb'^const\s+', b'', m.group(2))
+                    lines[i] = m.group(1) + decl + b' ' + m.group(3) + b';'
                     nonconst.add(m.group(3))
                     moved.append(([list(c) for c in cond], m.group(3) + b' = ' + expr.strip() + b';'))
                     continue

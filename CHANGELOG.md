@@ -70,7 +70,8 @@ here before releasing it (see *Releases* in the README).
 **Games**
 - Infinity Blade II: shaders that set a global variable from a uniform (its light shafts) compile
   on Android. Apple's compiler allowed it; Android's drivers refused the shader ("Only consts can
-  be used in a global initializer"). The setting now happens at the start of `main()` instead.
+  be used in a global initializer"). The setting now happens at the start of `main()` instead,
+  also for globals typed with a `#define`d name (Unreal's `half4`) or marked `const`.
 - The screen turns to the shape of the game's picture, so a portrait game (1 vs 100) fills a
   portrait screen instead of showing small in the middle of a landscape one. While a movie plays
   the screen stays landscape, as movies were on the iPhone. The run log says the size the game draws
