@@ -60,8 +60,9 @@ class Recompiler:
         self.pc_off = 8                         # what a read of pc adds to the instruction's address
         # Thumb switch statements call a helper that reads a table placed right after the call and
         # jumps into the caller: ___switch8 (signed byte offsets), ___switchu8, ___switch16, ___switch32
-        self.switch_helpers = {a: n[len('___switch'):] for a, n in self.funcs.items()
-                               if n in ('___switch8', '___switchu8', '___switch16', '___switch32')}
+        # (a big game reaches them through linker branch islands, "___switch16.island")
+        self.switch_helpers = {a: n[len('___switch'):].replace('.island', '') for a, n in self.funcs.items()
+                               if n.replace('.island', '') in ('___switch8', '___switchu8', '___switch16', '___switch32')}
         self.problems = collections.Counter()
         if self.m.bind_addends:
             self.problems['bound pointer with an addend (left unbound)'] += len(self.m.bind_addends)
@@ -459,9 +460,13 @@ class Recompiler:
                 e = f'(uint32_t)(int32_t)(int8_t){v}' if i.sign else f'({v} & 0xff)'
             elif i.size == 'h':
                 e = f'(uint32_t)(int32_t)(int16_t){v}' if i.sign else f'({v} & 0xffff)'
-            else:
-                self.problems['xtb16'] += 1
-                return [f'trap(c, {a:#x}u);']
+            else:   # sxtb16 / uxtb16 (and the add forms): bytes 0 and 2, each widened into a halfword
+                lo = f'(uint16_t)(int16_t)(int8_t)(v & 0xff)' if i.sign else '(v & 0xff)'
+                hi = f'(uint16_t)(int16_t)(int8_t)((v >> 16) & 0xff)' if i.sign else '((v >> 16) & 0xff)'
+                if i.rn != 15:
+                    return [f'{{ uint32_t v = {v}, n = c->r[{i.rn}]; '
+                            f'c->r[{i.rd}] = ((uint32_t)(uint16_t)(n + {lo})) | ((uint32_t)(uint16_t)((n >> 16) + {hi}) << 16); }}']
+                return [f'{{ uint32_t v = {v}; c->r[{i.rd}] = (uint32_t){lo} | ((uint32_t){hi} << 16); }}']
             if i.rn != 15:
                 e = f'c->r[{i.rn}] + {e}'
             return [f'c->r[{i.rd}] = {e};']

@@ -43,9 +43,15 @@ here before releasing it (see *Releases* in the README).
 - Compile to Native: a game's sound and music now pause when you leave the game and resume when
   you come back. Before, music kept playing in the background. The run log now says whether a
   sound device opened.
-- Battlefield still doesn't run natively: it uses about 350 parts of iOS the native player
-  doesn't have yet (its sound, networking and C++ exceptions among them), so it stops while
-  starting. Keep it on **Run: Emulator**.
+- Battlefield: Bad Company 2 now runs natively: title screen, menus, the intro cutscene and the
+  first mission, with sound and touch controls. Its online parts (multiplayer, the store, news)
+  find no network, as their servers are gone. Saving and loading a campaign aren't checked yet.
+  This needed, among other things: the older main window file format, CADisplayLink, iOS's
+  low-level audio output (played through OpenAL), real threads with semaphores and timed waits,
+  dates, locales and number scanning, mutable dictionaries and data, and Thumb switch tables
+  reached through linker branch islands.
+- Compile to Native: classes a game uses that the native player doesn't have yet are now empty
+  stand-ins instead of nil, so the run log names every missing method.
 
 **Games**
 - Games whose app holds code for several iPhone CPUs (a "universal" app) start again instead of

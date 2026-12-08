@@ -18,7 +18,7 @@ CC="$TC/aarch64-linux-android26-clang"
 # ---------------------------------------------------------------- the runtime
 RT=$HERE/../native/runtime
 (cd "$RT" && python3 gen_gl.py)
-SRCS="core.c libc.c objc.c foundation.c uikit.c gl.c gl_gen.c pvrtc.c threads.c al.c main.c text.c nib.c audio.c cf.c platform_android.c"
+SRCS="core.c libc.c objc.c foundation.c uikit.c gl.c gl_gen.c pvrtc.c threads.c al.c main.c text.c nib.c audio.c cf.c net.c foundation2.c platform_android.c"
 set --
 for s in $SRCS; do set -- "$@" "$RT/$s"; done
 "$CC" -O2 -fPIC -shared -w -I"$RT" -I"$HERE/../native/recomp" -I"$RT/include" \

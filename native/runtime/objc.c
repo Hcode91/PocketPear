@@ -115,7 +115,7 @@ typedef struct NClass {
     uint32_t imethods, cmethods;    /* guest method lists */
     uint32_t icap, ccap;
 } NClass;
-static NClass nclasses[128];
+static NClass nclasses[1024];
 static int nnclasses;
 
 static uint32_t make_ro(const char *name, uint32_t flags, uint32_t size) {
@@ -128,6 +128,9 @@ static uint32_t make_ro(const char *name, uint32_t flags, uint32_t size) {
 }
 
 NClass *native_class(const char *name, const char *super, uint32_t instance_size) {
+    for (int k = 0; k < nnclasses; k++)        /* already made: more methods for it */
+        if (!strcmp(class_name(nclasses[k].cls), name)) return &nclasses[k];
+    if (nnclasses == 1024) rt_fatal(NULL, "too many native classes");
     NClass *n = &nclasses[nnclasses++];
     uint32_t sup = super ? objc_class(super) : 0;
     if (super && !sup) rt_fatal(NULL, "native class %s: no superclass %s", name, super);

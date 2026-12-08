@@ -78,6 +78,137 @@ static int parse(const uint8_t *d, size_t len) {
     return 1;
 }
 
+/* ------------------------------------------------------------------ the older format: a keyed archive
+ * (NSKeyedArchiver, in a binary property list), as Interface Builder wrote nibs for iPhone OS 3.
+ * It is turned into the same tables as a NIBArchive: object 0 is the archive's $top, object k the
+ * archive's object k; strings become NSString objects, NS.objects arrays become
+ * UINibEncoderEmptyKey lists, and the "{x, y}" strings of UIBounds / UICenter become float data. */
+typedef struct BNode { uint8_t kind; uint64_t i; double d; const uint8_t *s; uint32_t len; int utf16;
+                       uint32_t n; uint32_t *refs; } BNode;   /* kind: the high nibble of the marker */
+static BNode *bn; static uint32_t bn_count;
+static int bp_ref_size; static const uint8_t *bp;
+static uint64_t be(const uint8_t *p, int n) { uint64_t v = 0; for (int k = 0; k < n; k++) v = v << 8 | p[k]; return v; }
+static int bp_parse(const uint8_t *d, size_t len, uint32_t *top) {
+    if (len < 40 || memcmp(d, "bplist00", 8)) return 0;
+    const uint8_t *t = d + len - 32;
+    int osz = t[6]; bp_ref_size = t[7];
+    uint64_t n = be(t + 8, 8), root = be(t + 16, 8), toff = be(t + 24, 8);
+    if (osz < 1 || osz > 8 || bp_ref_size < 1 || bp_ref_size > 8 || n > 1000000 || toff + n * (uint64_t)osz > len) return 0;
+    bp = d; bn_count = (uint32_t)n; bn = calloc(n, sizeof *bn);
+    for (uint32_t k = 0; k < n; k++) {
+        const uint8_t *o = d + be(d + toff + (uint64_t)k * osz, osz);
+        BNode *b = &bn[k];
+        uint8_t m = o[0], hi = m >> 4, lo = m & 15;
+        b->kind = hi;
+        uint32_t cnt = lo; const uint8_t *body = o + 1;
+        if ((hi == 4 || hi == 5 || hi == 6 || hi == 0xa || hi == 0xd) && lo == 15) {
+            int sz = 1 << (o[1] & 15); cnt = (uint32_t)be(o + 2, sz); body = o + 2 + sz;
+        }
+        switch (hi) {
+        case 0: b->i = lo == 9; break;                           /* false 8, true 9, null 0 */
+        case 1: b->i = be(o + 1, 1 << lo); if ((1 << lo) == 8) b->i = (uint64_t)(int64_t)b->i; b->d = (double)(int64_t)b->i; break;
+        case 2: if (lo == 2) { uint32_t v = (uint32_t)be(o + 1, 4); float f; memcpy(&f, &v, 4); b->d = f; }
+                else { uint64_t v = be(o + 1, 8); memcpy(&b->d, &v, 8); }
+                b->i = (uint64_t)(int64_t)b->d; break;
+        case 4: case 5: b->s = body; b->len = cnt; break;
+        case 6: b->s = body; b->len = cnt; b->utf16 = 1; break;
+        case 8: b->i = be(o + 1, lo + 1); break;                 /* UID */
+        case 0xa: b->n = cnt; b->refs = calloc(cnt + 1, 4);
+                  for (uint32_t e = 0; e < cnt; e++) b->refs[e] = (uint32_t)be(body + (size_t)e * bp_ref_size, bp_ref_size);
+                  break;
+        case 0xd: b->n = cnt; b->refs = calloc(2 * cnt + 1, 4);
+                  for (uint32_t e = 0; e < 2 * cnt; e++) b->refs[e] = (uint32_t)be(body + (size_t)e * bp_ref_size, bp_ref_size);
+                  break;
+        }
+    }
+    *top = (uint32_t)root;
+    return 1;
+}
+static char *bn_string(uint32_t k) {   /* a host copy of a string node (UTF-16 narrowed) */
+    BNode *b = &bn[k];
+    char *r = malloc(b->len * 3 + 1); size_t o = 0;
+    if (b->kind == 6) for (uint32_t e = 0; e < b->len; e++) { uint32_t ch = (uint32_t)be(b->s + 2 * e, 2); r[o++] = ch < 128 ? (char)ch : '?'; }
+    else { memcpy(r, b->s, b->len); o = b->len; }
+    r[o] = 0; return r;
+}
+static const char *dict_get_key(uint32_t dict, uint32_t e) { return (bn[bn[dict].refs[e]].kind == 5 || bn[bn[dict].refs[e]].kind == 6) ? bn_string(bn[dict].refs[e]) : ""; }
+static uint32_t dict_lookup(uint32_t dict, const char *key) {   /* a value node, or ~0 */
+    for (uint32_t e = 0; e < bn[dict].n; e++) { char *k = (char *)dict_get_key(dict, e); int eq = !strcmp(k, key); if (*k) free(k); if (eq) return bn[dict].refs[bn[dict].n + e]; }
+    return ~0u;
+}
+static int intern(char ***tab, uint32_t *n, uint32_t *cap, const char *s) {
+    for (uint32_t k = 0; k < *n; k++) if (!strcmp((*tab)[k], s)) return (int)k;
+    if (*n == *cap) { *cap = *cap ? *cap * 2 : 64; *tab = realloc(*tab, *cap * sizeof **tab); }
+    (*tab)[*n] = strdup(s); return (int)(*n)++;
+}
+static int parse_keyed(const uint8_t *d, size_t len) {
+    uint32_t root;
+    if (!bp_parse(d, len, &root) || bn[root].kind != 0xd) return 0;
+    uint32_t arch_objs = dict_lookup(root, "$objects"), top = dict_lookup(root, "$top");
+    if (arch_objs == ~0u || top == ~0u || bn[arch_objs].kind != 0xa || bn[top].kind != 0xd) return 0;
+    uint32_t no = bn[arch_objs].n;
+    uint32_t nk = 0, kc = 0, ncl = 0, cc = 0, nv = 0, vc = 0;
+    keys = NULL; classes = NULL; vals = NULL;
+    objs = calloc(no, sizeof *objs); made = calloc(no, 4); state = calloc(no, 1); nobjs = no;
+    #define ADDV(KEY) (nv == vc ? (vc = vc ? vc * 2 : 256, vals = realloc(vals, vc * sizeof *vals)) : 0, \
+                       memset(&vals[nv], 0, sizeof *vals), vals[nv].key = intern(&keys, &nk, &kc, KEY), &vals[nv++])
+    for (uint32_t i = 0; i < no; i++) {
+        uint32_t node = i == 0 ? top : bn[arch_objs].refs[i];
+        BNode *b = &bn[node];
+        objs[i].first = nv;
+        if (i == 0) objs[i].cls = intern(&classes, &ncl, &cc, "NSObject");
+        if (b->kind == 5 || b->kind == 6) {            /* a string */
+            objs[i].cls = intern(&classes, &ncl, &cc, "NSString");
+            char *str = bn_string(node);
+            Val *v = ADDV("NS.bytes"); v->type = 8; v->data = (const uint8_t *)str; v->len = (uint32_t)strlen(str);
+        } else if (b->kind == 0xd) {
+            if (i) {
+                uint32_t cr = dict_lookup(node, "$class"), cname = cr != ~0u ? (uint32_t)bn[cr].i : 0;
+                uint32_t cd = cname < no ? bn[arch_objs].refs[cname] : ~0u, cn = cd != ~0u ? dict_lookup(cd, "$classname") : ~0u;
+                char *name = cn != ~0u ? bn_string(cn) : strdup("NSObject");
+                objs[i].cls = intern(&classes, &ncl, &cc, name); free(name);
+            }
+            for (uint32_t e = 0; e < b->n; e++) {
+                char *key = (char *)dict_get_key(node, e);
+                uint32_t vn = b->refs[b->n + e];
+                if (!*key || !strcmp(key, "$class")) { if (*key) free(key); continue; }
+                BNode *x = &bn[vn];
+                if (!strcmp(key, "NS.objects") && x->kind == 0xa) {     /* array items */
+                    for (uint32_t q = 0; q < x->n; q++) {
+                        Val *v = ADDV("UINibEncoderEmptyKey");
+                        uint32_t u = (uint32_t)bn[x->refs[q]].i;
+                        if (u) { v->type = 10; v->i = u; } else v->type = 9;
+                    }
+                    free(key); continue;
+                }
+                Val *v = ADDV(key);
+                if (x->kind == 8) {                              /* a reference */
+                    uint32_t u = (uint32_t)x->i;
+                    if (!u) v->type = 9;
+                    else if ((!strcmp(key, "UIBounds") || !strcmp(key, "UICenter") || !strcmp(key, "UIFrame"))
+                             && u < no && (bn[bn[arch_objs].refs[u]].kind == 5)) {
+                        char *str = bn_string(bn[arch_objs].refs[u]);
+                        float f[4] = {0, 0, 0, 0}; int nf = 0;
+                        for (char *p = str; *p && nf < 4; p++) if (isdigit((unsigned char)*p) || *p == '-' || *p == '.') { f[nf++] = strtof(p, &p); p--; }
+                        free(str);
+                        uint8_t *blob = calloc(1, 1 + 4 * 4); blob[0] = 0; memcpy(blob + 1, f, 4 * 4);
+                        v->type = 8; v->data = blob; v->len = 1 + 4 * (uint32_t)(nf > 2 ? 4 : 2);
+                    } else { v->type = 10; v->i = u; }
+                } else if (x->kind == 0) { v->type = x->i ? 4 : 5; v->i = x->i; v->d = (double)x->i; }
+                else if (x->kind == 1) { v->type = 3; v->i = x->i; v->d = x->d; }
+                else if (x->kind == 2) { v->type = 7; v->d = x->d; v->i = x->i; }
+                else if (x->kind == 4) { v->type = 8; v->data = x->s; v->len = x->len; }
+                else if (x->kind == 5 || x->kind == 6) { char *str = bn_string(vn); v->type = 8; v->data = (const uint8_t *)str; v->len = (uint32_t)strlen(str); }
+                else v->type = 9;
+                free(key);
+            }
+        } else objs[i].cls = intern(&classes, &ncl, &cc, "NSObject");
+        objs[i].count = nv - objs[i].first;
+    }
+    #undef ADDV
+    return 1;
+}
+
 static const char *cls_of(uint32_t i) { return classes[objs[i].cls]; }
 static Val *find(uint32_t i, const char *key) {
     if (i >= nobjs) return NULL;
@@ -359,7 +490,7 @@ int nib_load_main(CPU *c, uint32_t app) {
         snprintf(path, sizeof path, "%s/%s.nib/runtime.nib", rt_bundle_path, name);
         data = read_file(path, &len);
     }
-    if (!data || !parse((const uint8_t *)data, len)) {
+    if (!data || !(parse((const uint8_t *)data, len) || parse_keyed((const uint8_t *)data, len))) {
         rt_log("[nib] main window file %s.nib: %s", name, data ? "not a compiled nib this player reads" : "not found");
         return 0;
     }

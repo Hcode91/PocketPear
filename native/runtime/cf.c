@@ -12,7 +12,13 @@ int plist_string(const char *data, size_t len, const char *key, char *out, size_
 static uint32_t S(const char *s) { return objc_sel(s); }
 
 /* ------------------------------------------------------------------ logging and classes */
-IMP(_NSLog) { rt_log("[NSLog] %s", ns_cstr(ARG(c, 0))); }
+typedef struct { CPU *c; int reg; uint32_t mem; } ArgCursor;
+char *guest_format(const char *fmt, ArgCursor *a);
+IMP(_NSLog) {   /* the format, with its arguments from r1 on */
+    ArgCursor a = {c, 1, c->r[13]};
+    char *t = guest_format(ARG(c, 0) ? ns_cstr(ARG(c, 0)) : "", &a);
+    rt_log("[NSLog] %s", t); free(t);
+}
 IMP(_NSLogv) { rt_log("[NSLog] %s", ns_cstr(ARG(c, 0))); }
 IMP(_NSClassFromString) { RET(c, ARG(c, 0) ? objc_class(ns_cstr(ARG(c, 0))) : 0); }
 IMP(_NSStringFromClass) { RET(c, ARG(c, 0) ? ns_string(class_name(ARG(c, 0))) : 0); }

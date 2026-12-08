@@ -24,6 +24,8 @@ void rt_define_data_symbols(void) {
     extern void text_setup(void); text_setup();
     extern void nib_setup(void); nib_setup();
     extern void cf_setup(void); cf_setup();
+    extern void net_setup(void); net_setup();
+    extern void foundation2_setup(void); foundation2_setup();
     rt_define_data("__objc_empty_cache", objc_empty_word());
     rt_define_data("__objc_empty_vtable", objc_empty_word());
     libc_setup_stdio();
@@ -56,6 +58,31 @@ void rt_define_data_symbols(void) {
     rt_define_data("_kEAGLColorFormatRGB565", ptr_to(ns_string_new("EAGLColorFormatRGB565")));
     rt_define_data("_kEAGLDrawablePropertyColorFormat", ptr_to(ns_string_new("EAGLDrawablePropertyColorFormat")));
     rt_define_data("_kEAGLDrawablePropertyRetainedBacking", ptr_to(ns_string_new("EAGLDrawablePropertyRetainedBacking")));
+    /* more string constants (the value is the name without its leading k) */
+    static const char *const more[][2] = {
+        {"_NSInternalInconsistencyException", "NSInternalInconsistencyException"},
+        {"_NSLocaleCountryCode", "kCFLocaleCountryCodeKey"}, {"_NSMachErrorDomain", "NSMachErrorDomain"},
+        {"_NSOSStatusErrorDomain", "NSOSStatusErrorDomain"}, {"_NSPOSIXErrorDomain", "NSPOSIXErrorDomain"},
+        {"_NSUnderlyingErrorKey", "NSUnderlyingError"}, {"_kCFHTTPVersion1_1", "HTTP/1.1"},
+        {"_kCFRunLoopDefaultMode", "kCFRunLoopDefaultMode"},
+        {"_kCFStreamPropertySSLSettings", "kCFStreamPropertySSLSettings"},
+        {"_kCFStreamPropertyShouldCloseNativeSocket", "kCFStreamPropertyShouldCloseNativeSocket"},
+        {"_kCFStreamPropertySocketNativeHandle", "kCFStreamPropertySocketNativeHandle"}};
+    for (unsigned k = 0; k < sizeof more / sizeof *more; k++) rt_define_data(more[k][0], ptr_to(ns_string_new(more[k][1])));
+    /* CFStream error domains are numbers */
+    static const char *const domains[] = {"_kCFStreamErrorDomainNetDB", "_kCFStreamErrorDomainSystemConfiguration",
+        "_kCFStreamErrorDomainSSL", "_kCFStreamErrorDomainMach", "_kCFStreamErrorDomainNetServices", "_kCFStreamErrorDomainSOCKS"};
+    static const uint32_t dvals[] = {12, 13, 3, 11, 10, 9};
+    for (unsigned k = 0; k < 6; k++) { uint32_t w = gmalloc(4); ST32(w, dvals[k]); rt_define_data(domains[k], w); }
+    /* networking and Mach words */
+    rt_define_data("_in6addr_any", gcalloc(1, 16));
+    uint32_t lo = gcalloc(1, 16); M[lo + 15] = 1; rt_define_data("_in6addr_loopback", lo);
+    rt_define_data("_h_errno", gcalloc(1, 4));
+    uint32_t task = gmalloc(4); ST32(task, 0x103); rt_define_data("_mach_task_self_", task);
+    /* C++ type_info vtables: only their addresses are compared */
+    rt_define_data("__ZTVN10__cxxabiv117__class_type_infoE", gcalloc(1, 64));
+    rt_define_data("__ZTVN10__cxxabiv120__si_class_type_infoE", gcalloc(1, 64));
+    rt_define_data("__ZTVN10__cxxabiv121__vmi_class_type_infoE", gcalloc(1, 64));
 }
 
 GuestFn import_function(const char *name) { (void)name; return NULL; }

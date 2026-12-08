@@ -276,3 +276,11 @@ void IMP__EAGLGetVersion(CPU *c) { if (ARG(c, 0)) ST32(ARG(c, 0), 1); if (ARG(c,
 /* the turn follows the app's orientation; called when it changes */
 void gl_set_orientation(int landscape) { wanted_turn = landscape; gl_set_surface(surf_w, surf_h); }
 static void update_turn(void) { turn = log_w < log_h ? wanted_turn : 0; }
+
+/* the window's renderbuffer and framebuffer, as the game made them */
+void IMP__glGetRenderbufferParameterivOES(CPU *c) {
+    uint32_t pname = ARG(c, 1), out = ARG(c, 2);
+    ST32(out, pname == GL_RENDERBUFFER_WIDTH_OES ? (uint32_t)log_w : pname == GL_RENDERBUFFER_HEIGHT_OES ? (uint32_t)log_h
+              : pname == GL_RENDERBUFFER_INTERNAL_FORMAT_OES ? GL_RGBA8_OES : pname == 0x8D54 /* depth size */ ? 24 : 8);
+}
+void IMP__glCheckFramebufferStatusOES(CPU *c) { RET(c, GL_FRAMEBUFFER_COMPLETE_OES); }

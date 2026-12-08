@@ -211,9 +211,13 @@ NM(scr_scale) { RETF(c, 1.0f); }
 
 NM(dev_current) { static uint32_t d; if (!d) d = objc_alloc(objc_class("UIDevice")); c->r[0] = d; }
 NM(dev_version) { c->r[0] = ns_string("3.1.3"); }
+NM(dev_device_name) { c->r[0] = ns_string(ui_width == 768 ? "iPad" : "iPhone"); }
 NM(dev_name) { c->r[0] = ns_string("iPhone OS"); }
 NM(dev_model) { c->r[0] = ns_string(ui_width == 768 ? "iPad" : "iPhone"); }
 NM(dev_orient) { c->r[0] = 1; }
+
+NM(ui_nothing) { (void)c; }
+NM(v_scale) { c->r[0] = f2u(1.0f); }
 
 /* ------------------------------------------------------------------ accelerometer */
 static uint32_t accel_obj, accel_delegate;
@@ -254,6 +258,7 @@ typedef struct { int id, action; float x, y; } TouchEvent;   /* action: 0 down, 
 static TouchEvent tq[256]; static int tq_n;
 static pthread_mutex_t tq_lock = PTHREAD_MUTEX_INITIALIZER;
 
+NM(ev_all) { c->r[0] = LD32(SELF + 4); }
 void ui_touch(int id, int action, float x, float y) {   /* from the platform, any thread, in points */
     pthread_mutex_lock(&tq_lock);
     if (tq_n < 256) tq[tq_n++] = (TouchEvent){id, action, x, y};
@@ -281,9 +286,15 @@ static void deliver_touches(CPU *c) {
         touches[k].st.phase = ev[i].action == 0 ? 0 : ev[i].action == 1 ? 1 : 3;
         uint32_t set = ns_set(&touches[k].obj, 1);
         uint32_t event = objc_alloc(cls_event);
+        {   /* the event knows every touch that is down (plus this one) */
+            uint32_t all[MAXT]; uint32_t na = 0;
+            for (int j = 0; j < MAXT; j++) if (touches[j].active) all[na++] = touches[j].obj;
+            ST32(event + 4, ns_set(all, na));
+        }
         const char *sel = ev[i].action == 0 ? "touchesBegan:withEvent:" : ev[i].action == 1 ? "touchesMoved:withEvent:" : "touchesEnded:withEvent:";
         objc_send(c, view, S(sel), 2, set, event);
         objc_send(c, set, S("release"), 0);
+        objc_send(c, LD32(event + 4), S("release"), 0);
         gfree(event);
         if (ev[i].action == 2) {
             set_native_state(touches[k].obj, NULL);
@@ -382,6 +393,9 @@ IMP(_UIApplicationMain) {
         objc_send(c, app_state.delegate, S("application:didFinishLaunchingWithOptions:"), 2, ui_app, 0);
     else if (responds(app_state.delegate, S("applicationDidFinishLaunching:")))
         objc_send(c, app_state.delegate, S("applicationDidFinishLaunching:"), 1, ui_app);
+    /* then, as on the iPhone, the app becomes active (games often start their frame loop here) */
+    if (responds(app_state.delegate, S("applicationDidBecomeActive:")))
+        objc_send(c, app_state.delegate, S("applicationDidBecomeActive:"), 1, ui_app);
     pool_pop(c);
     rt_log("[ui] launched; running");
     for (;;) run_loop_once(c, 0.05);
@@ -399,6 +413,7 @@ void uikit_setup(void) {
     DEF("convertPoint:toView:", v_convert_to); DEF("convertPoint:fromView:", v_convert_from); DEF("setFrame:", v_set_frame);
     DEF("setBounds:", v_set_bounds); DEF("center", v_center); DEF("setCenter:", v_set_center);
     DEF("transform", v_transform); DEF("setTransform:", v_set_transform); DEF("alpha", v_alpha);
+    DEF("setContentScaleFactor:", ui_nothing); DEF("contentScaleFactor", v_scale);
     DEF("setAlpha:", v_set_alpha); DEF("setHidden:", v_set_hidden); DEF("setMultipleTouchEnabled:", v_set_multitouch);
     DEF("setUserInteractionEnabled:", v_nop); DEF("setOpaque:", v_nop); DEF("setBackgroundColor:", v_nop);
     DEF("addSubview:", v_add_subview); DEF("removeFromSuperview", v_remove); DEF("superview", v_superview);
@@ -411,6 +426,7 @@ void uikit_setup(void) {
     DEF("initWithNibName:bundle:", vc_init_nib); DEF("initWithCoder:", vc_init_coder); DEF("view", vc_view); DEF("setView:", vc_set_view);
     DEF("loadView", vc_load_view);
     K = native_class("UIApplication", "UIResponder", 8);
+    DEF("setApplicationIconBadgeNumber:", ui_nothing); DEF("registerForRemoteNotificationTypes:", ui_nothing);
     DEF("+sharedApplication", a_shared); DEF("delegate", a_delegate); DEF("setDelegate:", a_set_delegate);
     DEF("setStatusBarOrientation:", a_set_orient); DEF("setStatusBarOrientation:animated:", a_set_orient);
     DEF("statusBarOrientation", a_orient); DEF("setStatusBarHidden:", a_set_hidden);
@@ -420,7 +436,7 @@ void uikit_setup(void) {
     K = native_class("UIScreen", "NSObject", 8);
     DEF("+mainScreen", scr_main); DEF("bounds", scr_bounds); DEF("applicationFrame", scr_app_frame); DEF("scale", scr_scale);
     K = native_class("UIDevice", "NSObject", 8);
-    DEF("+currentDevice", dev_current); DEF("systemVersion", dev_version); DEF("systemName", dev_name);
+    DEF("+currentDevice", dev_current); DEF("systemVersion", dev_version); DEF("systemName", dev_name); DEF("name", dev_device_name);
     DEF("model", dev_model); DEF("orientation", dev_orient);
     K = native_class("UIAccelerometer", "NSObject", 8);
     DEF("+sharedAccelerometer", acc_shared); DEF("setDelegate:", acc_set_delegate); DEF("delegate", acc_delegate);
@@ -431,6 +447,7 @@ void uikit_setup(void) {
     DEF("locationInView:", t_location); DEF("previousLocationInView:", t_location); DEF("tapCount", t_tap_count);
     DEF("phase", t_phase); DEF("view", t_view);
     K = native_class("UIEvent", "NSObject", 8); cls_event = native_class_addr(K);
+    DEF("allTouches", ev_all); DEF("touchesForView:", ev_all); DEF("touchesForWindow:", ev_all);
     K = native_class("UIAlertView", "UIView", 16);
     DEF("initWithTitle:message:delegate:cancelButtonTitle:otherButtonTitles:", al_init); DEF("show", al_show);
     K = native_class("CALayer", "NSObject", 16); cls_layer = native_class_addr(K);

@@ -197,7 +197,13 @@ char *guest_format(const char *fmt, ArgCursor *a) {
             n = snprintf(tmp, sizeof tmp, "0x%x", next32(a));
             break;
         case 'n': next32(a); break;
-        case '@': n = snprintf(tmp, sizeof tmp, "<object %08x>", next32(a)); break;
+        case '@': {   /* an object: its description */
+            uint32_t o = next32(a);
+            extern const char *object_text(uint32_t o);
+            const char *t = object_text(o);
+            bput(&b, t, strlen(t));
+            continue;
+        }
         default: tmp[0] = conv; n = 1; break;
         }
         (void)half;
@@ -642,3 +648,164 @@ static void md5(const uint8_t *msg, size_t len, uint8_t out[16]) {
     memcpy(out, h, 16); free(m);
 }
 IMP(_CC_MD5) { uint8_t d[16]; md5(PTR(ARG(c, 0)), ARG(c, 1), d); memcpy(PTR(ARG(c, 2)), d, 16); RET(c, ARG(c, 2)); }
+
+/* ------------------------------------------------------------------ more of libc (Battlefield) */
+#include <sys/mman.h>
+#include <sys/utsname.h>
+#include <sys/statvfs.h>
+#include <signal.h>
+
+/* the _chk variants: the size checks are dropped (the game's own code passed them on the iPhone) */
+IMP(___memcpy_chk) { memmove(PTR(ARG(c, 0)), PTR(ARG(c, 1)), ARG(c, 2)); }
+IMP(___memmove_chk) { memmove(PTR(ARG(c, 0)), PTR(ARG(c, 1)), ARG(c, 2)); }
+IMP(___memset_chk) { memset(PTR(ARG(c, 0)), (int)ARG(c, 1), ARG(c, 2)); }
+IMP(___strcpy_chk) { strcpy((char *)PTR(ARG(c, 0)), STR(ARG(c, 1))); }
+IMP(___strncpy_chk) { strncpy((char *)PTR(ARG(c, 0)), STR(ARG(c, 1)), ARG(c, 2)); }
+IMP(___vsnprintf_chk) {   /* (dst, n, flag, dstlen, fmt, va) */
+    ArgCursor a = va_from(ARG(c, 5)); char *s = guest_format(STR(ARG(c, 4)), &a);
+    store_str(ARG(c, 0), ARG(c, 1), s); RET(c, (uint32_t)strlen(s)); free(s);
+}
+IMP(_vsprintf) { ArgCursor a = va_from(ARG(c, 2)); char *s = guest_format(STR(ARG(c, 1)), &a); strcpy((char *)PTR(ARG(c, 0)), s); RET(c, (uint32_t)strlen(s)); free(s); }
+IMP(___assert_rtn) {   /* (function, file, line, expression) */
+    rt_fatal(c, "assertion failed: %s (%s, %s:%u)", STR(ARG(c, 3)), STR(ARG(c, 0)), STR(ARG(c, 1)), ARG(c, 2));
+}
+IMP(_bzero) { memset(PTR(ARG(c, 0)), 0, ARG(c, 1)); }
+IMP(_strcasestr) { const char *s = STR(ARG(c, 0)); RET(c, sresult(s, ARG(c, 0), strcasestr(s, STR(ARG(c, 1))))); }
+IMP(_strtol) {
+    const char *s = STR(ARG(c, 0)); char *e;
+    long v = strtol(s, &e, (int)ARG(c, 2));
+    if (ARG(c, 1)) ST32(ARG(c, 1), ARG(c, 0) + (uint32_t)(e - s));
+    RET(c, (uint32_t)(int32_t)(v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : v));
+}
+IMP(_strtoul) {
+    const char *s = STR(ARG(c, 0)); char *e;
+    unsigned long v = strtoul(s, &e, (int)ARG(c, 2));
+    if (ARG(c, 1)) ST32(ARG(c, 1), ARG(c, 0) + (uint32_t)(e - s));
+    RET(c, (uint32_t)(v > UINT32_MAX && s[strspn(s, " \t")] != '-' ? UINT32_MAX : v));
+}
+IMP(_arc4random) { RET(c, (uint32_t)rand() ^ ((uint32_t)rand() << 16)); }
+
+/* maths */
+IMP(_atanf) { RETF(c, atanf(ARGF(c, 0))); }
+IMP(_log) { RETD(c, log(ARGD(c, 0))); }
+IMP(_log10) { RETD(c, log10(ARGD(c, 0))); }
+IMP(_ldexp) { RETD(c, ldexp(ARGD(c, 0), (int)ARG(c, 2))); }
+IMP(_modf) { double ip, f = modf(ARGD(c, 0), &ip); memcpy(PTR(ARG(c, 2)), &ip, 8); RETD(c, f); }
+IMP(___fixunsdfdi) { double d = ARGD(c, 0); RET64(c, d <= 0 || d != d ? 0 : (uint64_t)d); }
+IMP(___floatundisf) { RETF(c, (float)ARG64(c, 0)); }
+IMP(___umoddi3) { uint64_t b = ARG64(c, 2); RET64(c, b ? ARG64(c, 0) % b : 0); }
+
+/* stdio */
+IMP(_fgets) {
+    FILE *f = host_file(ARG(c, 2));
+    RET(c, f && fgets((char *)PTR(ARG(c, 0)), (int)ARG(c, 1), f) ? ARG(c, 0) : 0);
+}
+IMP(_ungetc) { FILE *f = host_file(ARG(c, 1)); RET(c, f ? (uint32_t)ungetc((int)ARG(c, 0), f) : (uint32_t)-1); }
+IMP(_freopen) {   /* only used to send stdout/stderr to a log file: the stream stays where it is */
+    RET(c, ARG(c, 2));
+}
+IMP(_fwide) { RET(c, ARG(c, 1)); }
+
+/* files and directories */
+IMP(_unlink) { char p[1024]; int r = unlink(host_path(STR(ARG(c, 0)), p, sizeof p)); if (r) set_errno(errno); RET(c, (uint32_t)r); }
+IMP(_rmdir) { char p[1024]; int r = rmdir(host_path(STR(ARG(c, 0)), p, sizeof p)); if (r) set_errno(errno); RET(c, (uint32_t)r); }
+IMP(_getcwd) {
+    char p[1024];
+    if (!getcwd(p, sizeof p)) { set_errno(errno); RET(c, 0); return; }
+    uint32_t d = ARG(c, 0), n = ARG(c, 1);
+    if (!d) { RET(c, gstrdup(p)); return; }
+    if (strlen(p) + 1 > n) { set_errno(ERANGE); RET(c, 0); return; }
+    strcpy((char *)PTR(d), p); RET(c, d);
+}
+IMP(_statfs) {   /* Darwin struct statfs: block size, counts; the rest zero */
+    uint32_t g = ARG(c, 1);
+    memset(PTR(g), 0, 348);
+    struct statvfs v; char p[1024];
+    if (statvfs(host_path(STR(ARG(c, 0)), p, sizeof p), &v)) memset(&v, 0, sizeof v);
+    ST32(g, (uint32_t)v.f_bsize); ST32(g + 4, (uint32_t)v.f_frsize);
+    uint64_t vals[3] = {v.f_blocks, v.f_bfree, v.f_bavail};
+    for (int i = 0; i < 3; i++) { ST32(g + 8 + 8 * i, (uint32_t)vals[i]); ST32(g + 12 + 8 * i, (uint32_t)(vals[i] >> 32)); }
+    RET(c, 0);
+}
+/* fcntl: the commands games use; Darwin's O_NONBLOCK is 4 */
+IMP(_fcntl) {
+    int fd = (int)ARG(c, 0), cmd = (int)ARG(c, 1); uint32_t arg = ARG(c, 2);
+    if (cmd == 3) { int fl = fcntl(fd, F_GETFL); RET(c, fl < 0 ? (uint32_t)-1 : (uint32_t)((fl & O_NONBLOCK) ? 4 : 0) | (uint32_t)(fl & 3)); return; }
+    if (cmd == 4) { int fl = fcntl(fd, F_GETFL); if (fl < 0) fl = 0; RET(c, (uint32_t)fcntl(fd, F_SETFL, (arg & 4) ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK))); return; }
+    if (cmd == 1 || cmd == 2) { RET(c, 0); return; }   /* F_GETFD / F_SETFD */
+    RET(c, (uint32_t)-1);
+}
+
+/* memory mappings: anonymous ones are heap blocks; a file mapping is a copy of the file */
+static struct { uint32_t addr, block; } maps[256];
+IMP(_mmap) {
+    uint32_t len = ARG(c, 1), flags = ARG(c, 3); int fd = (int)ARG(c, 4); uint32_t off = ARG(c, 5);
+    uint32_t block = gcalloc(1, len + 4096);
+    if (!block) { RET(c, 0xffffffffu); return; }
+    uint32_t a = (block + 4095) & ~4095u;
+    if (!(flags & 0x1000) && fd >= 0) {     /* MAP_ANON is 0x1000 on Darwin */
+        if (pread(fd, PTR(a), len, off) < 0) { gfree(block); set_errno(errno); RET(c, 0xffffffffu); return; }
+    }
+    for (int i = 0; i < 256; i++) if (!maps[i].addr) { maps[i].addr = a; maps[i].block = block; break; }
+    RET(c, a);
+}
+IMP(_munmap) {
+    for (int i = 0; i < 256; i++) if (maps[i].addr == ARG(c, 0)) { gfree(maps[i].block); maps[i].addr = 0; break; }
+    RET(c, 0);
+}
+
+/* process and system */
+IMP(_getpid) { RET(c, (uint32_t)getpid()); }
+IMP(_getgid) { RET(c, 501); }
+IMP(_kill) { RET(c, 0); }
+IMP(_getpagesize) { RET(c, 4096); }
+IMP(_sysconf) {   /* Darwin names: _SC_PAGESIZE 29, _SC_NPROCESSORS_CONF 57, _SC_NPROCESSORS_ONLN 58 */
+    int n = (int)ARG(c, 0);
+    RET(c, n == 29 ? 4096 : n == 57 || n == 58 ? 2 : (uint32_t)-1);
+}
+IMP(_gethostname) { my_strlcpy((char *)PTR(ARG(c, 0)), "iPhone", ARG(c, 1)); RET(c, 0); }
+IMP(_uname) {   /* five 256-byte fields */
+    uint32_t g = ARG(c, 0);
+    const char *v[5] = {"Darwin", "iPhone", "11.0.0", "Darwin Kernel Version 11.0.0", "iPhone3,1"};
+    for (int i = 0; i < 5; i++) my_strlcpy((char *)PTR(g + 256 * i), v[i], 256);
+    RET(c, 0);
+}
+IMP(_backtrace) { RET(c, 0); }
+IMP(_backtrace_symbols) { RET(c, 0); }
+IMP(_sleep) { sleep(ARG(c, 0)); RET(c, 0); }
+IMP(_nanosleep) {
+    uint32_t r = ARG(c, 0);
+    struct timespec t = {(time_t)LD32(r), (long)LD32(r + 4)};
+    nanosleep(&t, NULL); RET(c, 0);
+}
+IMP(_clock) { RET(c, (uint32_t)clock()); }
+
+/* time: struct tm is 44 bytes on iOS (gmtoff and zone at the end) */
+static void put_tm(uint32_t g, struct tm *tm) {
+    int v[9] = {tm->tm_sec, tm->tm_min, tm->tm_hour, tm->tm_mday, tm->tm_mon, tm->tm_year, tm->tm_wday, tm->tm_yday, tm->tm_isdst};
+    for (int i = 0; i < 9; i++) ST32(g + 4 * i, (uint32_t)v[i]);
+    ST32(g + 36, (uint32_t)tm->tm_gmtoff); ST32(g + 40, 0);
+}
+static void get_tm(uint32_t g, struct tm *tm) {
+    memset(tm, 0, sizeof *tm);
+    tm->tm_sec = (int)LD32(g); tm->tm_min = (int)LD32(g + 4); tm->tm_hour = (int)LD32(g + 8);
+    tm->tm_mday = (int)LD32(g + 12); tm->tm_mon = (int)LD32(g + 16); tm->tm_year = (int)LD32(g + 20);
+    tm->tm_wday = (int)LD32(g + 24); tm->tm_yday = (int)LD32(g + 28); tm->tm_isdst = (int)LD32(g + 32);
+}
+static __thread uint32_t tm_buf, time_text;
+static uint32_t the_tm(void) { if (!tm_buf) tm_buf = gcalloc(1, 48); return tm_buf; }
+IMP(_gmtime) { time_t t = (time_t)LD32(ARG(c, 0)); struct tm tm; gmtime_r(&t, &tm); put_tm(the_tm(), &tm); RET(c, tm_buf); }
+IMP(_localtime) { time_t t = (time_t)LD32(ARG(c, 0)); struct tm tm; localtime_r(&t, &tm); put_tm(the_tm(), &tm); RET(c, tm_buf); }
+IMP(_mktime) { struct tm tm; get_tm(ARG(c, 0), &tm); time_t t = mktime(&tm); put_tm(ARG(c, 0), &tm); RET(c, (uint32_t)t); }
+static uint32_t text_of(const char *s) { if (!time_text) time_text = gmalloc(64); my_strlcpy((char *)PTR(time_text), s ? s : "", 64); return time_text; }
+IMP(_asctime) { struct tm tm; char b[64]; get_tm(ARG(c, 0), &tm); RET(c, text_of(asctime_r(&tm, b))); }
+IMP(_ctime) { time_t t = (time_t)LD32(ARG(c, 0)); char b[64]; RET(c, text_of(ctime_r(&t, b))); }
+
+/* name lookups: there is no network for the game (EAI_NONAME is 8 on Darwin) */
+IMP(_getaddrinfo) { if (ARG(c, 3)) ST32(ARG(c, 3), 0); RET(c, 8); }
+IMP(_freeaddrinfo) { (void)c; }
+static uint32_t gai_text;
+IMP(_gai_strerror) { if (!gai_text) gai_text = gstrdup("no network"); RET(c, gai_text); }
+IMP(_getnameinfo) { RET(c, 8); }
+IMP(_getpeername) { set_errno(ENOTCONN); RET(c, (uint32_t)-1); }
+IMP(_if_indextoname) { RET(c, 0); }
