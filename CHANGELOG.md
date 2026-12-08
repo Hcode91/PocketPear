@@ -72,7 +72,9 @@ here before releasing it (see *Releases* in the README).
   on Android. Apple's compiler allowed it; Android's drivers refused the shader ("Only consts can
   be used in a global initializer"). The setting now happens at the start of `main()` instead.
 - The screen turns to the shape of the game's picture, so a portrait game (1 vs 100) fills a
-  portrait screen instead of showing small in the middle of a landscape one.
+  portrait screen instead of showing small in the middle of a landscape one. While a movie plays
+  the screen stays landscape, as movies were on the iPhone. The run log says the size the game draws
+  at and how it is turned.
 - Asphalt 4 is shown turned to landscape (it waits for the phone to be turned, which PocketPear
   doesn't report). If it comes out upside down, use the game's Turn option.
 - Games whose app holds code for several iPhone CPUs (a "universal" app) start again instead of

@@ -188,7 +188,8 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
             bitmap = b
         }
         b.copyPixelsFromBuffer(ByteBuffer.wrap(data))     // RGBA bytes, as ARGB_8888 stores them
-        followShape(frameH > frameW)
+        // movies played landscape and full screen on the iPhone, whatever the game's own shape
+        followShape(frameH > frameW && player == null)
         image.setImageBitmap(b)
         image.invalidate()
         frames++
@@ -203,8 +204,8 @@ class GameActivity : Activity(), android.hardware.SensorEventListener {
         portraitShown = portrait; shapeSeen = false
         requestedOrientation = if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        note(if (portrait) "[screen] the game's picture is portrait: the screen turns to portrait"
-             else "[screen] the game's picture is landscape: the screen turns to landscape")
+        note(if (portrait) "[screen] the game's picture is portrait (${frameW}x${frameH}): the screen turns to portrait"
+             else "[screen] the game's picture is landscape (${frameW}x${frameH}${if (player != null) ", or a movie plays" else ""}): the screen turns to landscape")
     }
 
     /** Plays a game's movie with the platform's player, in a view under the game's frame. */

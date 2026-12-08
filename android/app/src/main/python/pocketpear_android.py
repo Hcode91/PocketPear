@@ -366,11 +366,15 @@ def run(files_dir, app_path, listener, realtime=False, turn='auto', detailed_log
         _emu = e
         frames = [0]
         movie_rect = [None]
+        last_shape = [None]
 
         def sink(rgba, w, h):
             frames[0] += 1
             img = np.frombuffer(rgba, np.uint8).reshape(h, w, 4)[::-1]   # GL rows are bottom-up
             turn = e.gles.display_turn()
+            if (w, h, turn) != last_shape[0]:
+                last_shape[0] = (w, h, turn)
+                print(f'[screen] the game draws {w}x{h}' + (f', shown turned {turn}' if turn else ', shown as it is'))
             if turn:                       # a landscape game drawn into a portrait renderbuffer
                 img = np.rot90(img, -1 if turn == 'cw' else 1)
                 w, h = h, w
