@@ -1,6 +1,7 @@
 /* The GL calls that need more than a pointer translation: the window framebuffer, the viewport
  * (the game draws for a 480x320 screen), queries, and PVRTC textures. */
 #include "rt.h"
+void gl_check_errors(const char *where);
 #include <GLES/gl.h>
 #include <GLES/glext.h>
 
@@ -166,6 +167,7 @@ static void paletted(uint32_t target, int32_t level, uint32_t fmt, uint32_t w, u
     }
 }
 
+void gl_note_level(uint32_t target, uint32_t level, uint32_t w, uint32_t h);
 void IMP__glCompressedTexImage2D(CPU *c) {
     uint32_t target = ARG(c, 0), level = ARG(c, 1), fmt = ARG(c, 2), w = ARG(c, 3), h = ARG(c, 4);
     uint32_t data = ARG(c, 7);
@@ -173,7 +175,7 @@ void IMP__glCompressedTexImage2D(CPU *c) {
     if (fmt == 0x8C00 || fmt == 0x8C02) bpp = 4;      /* RGB / RGBA PVRTC 4bpp */
     if (fmt == 0x8C01 || fmt == 0x8C03) bpp = 2;
     if (fmt >= 0x8B90 && fmt <= 0x8B99) { paletted(target, (int32_t)level, fmt, w, h, PTR(data)); return; }
-    if (!bpp) { p_glCompressedTexImage2D(target, (GLint)level, fmt, (GLsizei)w, (GLsizei)h, 0, (GLsizei)ARG(c, 6), PTR(data)); return; }
+    if (!bpp) { gl_note_level(target, level, w, h); p_glCompressedTexImage2D(target, (GLint)level, fmt, (GLsizei)w, (GLsizei)h, 0, (GLsizei)ARG(c, 6), PTR(data)); return; }
     uint8_t *rgba = malloc((size_t)w * h * 4);
     pvrtc_decode(PTR(data), (int)w, (int)h, bpp, rgba);
     gl_call_tex_image(target, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -197,7 +199,12 @@ void gl_tex_image(CPU *c) {
 void gl_before_draw(void) { }
 
 int frames_presented;
-int gl_present(void) { frames_presented++; return platform_frame(); }
+void gl_log_driver(void);
+int gl_present(void) {
+    if (!frames_presented) gl_log_driver();
+    gl_check_errors(NULL);
+    frames_presented++; return platform_frame();
+}
 
 /* ------------------------------------------------------------------ buffer objects */
 static void (*p_glBindBuffer)(GLenum, GLuint);
@@ -268,7 +275,8 @@ void IMP__glTexEnvx(CPU *c) {
         get_glTexEnvi()(ARG(c, 0), p, (GLint)v);
     else get_glTexEnvf()(ARG(c, 0), p, X(v));
 }
-void IMP__glTexParameterx(CPU *c) { get_glTexParameteri()(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
+static void tex_param(uint32_t target, uint32_t pname, int v);
+void IMP__glTexParameterx(CPU *c) { tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2)); get_glTexParameteri()(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
 
 /* EAGLGetVersion(&major, &minor) */
 void IMP__EAGLGetVersion(CPU *c) { if (ARG(c, 0)) ST32(ARG(c, 0), 1); if (ARG(c, 1)) ST32(ARG(c, 1), 0); }
@@ -284,3 +292,115 @@ void IMP__glGetRenderbufferParameterivOES(CPU *c) {
               : pname == GL_RENDERBUFFER_INTERNAL_FORMAT_OES ? GL_RGBA8_OES : pname == 0x8D54 /* depth size */ ? 24 : 8);
 }
 void IMP__glCheckFramebufferStatusOES(CPU *c) { RET(c, GL_FRAMEBUFFER_COMPLETE_OES); }
+
+/* ------------------------------------------------------------------ incomplete textures
+ * OpenGL ES 1.1 says a texture unit whose texture is incomplete (mipmap filtering without every mip
+ * level, or nothing uploaded) is treated as disabled. Some phone drivers sample it as black instead,
+ * which multiplied into the colour turns a surface black while its alpha survives (foliage, smoke and
+ * text on Battlefield). So the textures are tracked, and such a unit is switched off for the draw. */
+typedef struct { uint32_t levels; int w, h; int min_filter; int auto_mip; } TexInfo;
+static TexInfo *texinfo; static uint32_t ntexinfo;
+static int active_unit, unit_enabled[8]; static uint32_t unit_bound[8];
+static TexInfo *tex_info(uint32_t name) {
+    if (name >= 65536) return NULL;
+    if (name >= ntexinfo) {
+        uint32_t n = ntexinfo ? ntexinfo : 256; while (n <= name) n *= 2;
+        texinfo = realloc(texinfo, n * sizeof *texinfo);
+        for (uint32_t k = ntexinfo; k < n; k++) texinfo[k] = (TexInfo){0, 0, 0, 0x2702 /* NEAREST_MIPMAP_LINEAR, the default */, 0};
+        ntexinfo = n;
+    }
+    return &texinfo[name];
+}
+void gl_note_level(uint32_t target, uint32_t level, uint32_t w, uint32_t h) {
+    gl_check_errors(NULL);      /* whatever came before the upload */
+    if (target != GL_TEXTURE_2D || level > 15) return;
+    TexInfo *t = tex_info(unit_bound[active_unit]); if (!t) return;
+    if (level == 0) { t->w = (int)w; t->h = (int)h; t->levels = 0; }
+    t->levels |= 1u << level;
+}
+static int tex_complete(uint32_t name) {
+    TexInfo *t = tex_info(name);
+    if (!t) return 1;                            /* names we don't track are trusted */
+    if (!(t->levels & 1) || t->w <= 0 || t->h <= 0) return 0;
+    int mip = t->min_filter >= 0x2700 && t->min_filter <= 0x2703;
+    if (!mip || t->auto_mip) return 1;
+    int w = t->w, h = t->h, l = 0;
+    for (;;) { if (!(t->levels & (1u << l))) return 0; if (w == 1 && h == 1) return 1; w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; l++; if (l > 15) return 1; }
+}
+static void (*q_active)(GLenum), (*q_bind)(GLenum, GLuint), (*q_delete)(GLsizei, const GLuint *), (*q_texparami)(GLenum, GLenum, GLint),
+            (*q_texparamf)(GLenum, GLenum, GLfloat), (*q_drawarrays)(GLenum, GLint, GLsizei), (*q_drawelements)(GLenum, GLsizei, GLenum, const void *);
+static void tex_procs(void) {
+    if (q_active) return;
+    q_active = platform_gl_proc("glActiveTexture"); q_bind = platform_gl_proc("glBindTexture");
+    q_delete = platform_gl_proc("glDeleteTextures"); q_texparami = platform_gl_proc("glTexParameteri");
+    q_texparamf = platform_gl_proc("glTexParameterf"); q_drawarrays = platform_gl_proc("glDrawArrays");
+    q_drawelements = platform_gl_proc("glDrawElements");
+}
+void IMP__glActiveTexture(CPU *c) { tex_procs(); int u = (int)ARG(c, 0) - GL_TEXTURE0; if (u >= 0 && u < 8) active_unit = u; q_active(ARG(c, 0)); }
+void IMP__glBindTexture(CPU *c) { tex_procs(); if (ARG(c, 0) == GL_TEXTURE_2D) unit_bound[active_unit] = ARG(c, 1); q_bind(ARG(c, 0), ARG(c, 1)); }
+void IMP__glDeleteTextures(CPU *c) {
+    tex_procs();
+    uint32_t n = ARG(c, 0), p = ARG(c, 1);
+    for (uint32_t k = 0; k < n; k++) { TexInfo *t = tex_info(LD32(p + 4 * k)); if (t) *t = (TexInfo){0, 0, 0, 0x2702, 0}; }
+    q_delete((GLsizei)n, p ? PTR(p) : NULL);
+}
+static void tex_param(uint32_t target, uint32_t pname, int v) {
+    if (target != GL_TEXTURE_2D) return;
+    TexInfo *t = tex_info(unit_bound[active_unit]); if (!t) return;
+    if (pname == GL_TEXTURE_MIN_FILTER) t->min_filter = v;
+    if (pname == 0x8191 /* GL_GENERATE_MIPMAP */) t->auto_mip = v != 0;
+}
+void IMP__glTexParameteri(CPU *c) { tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARG(c, 2)); q_texparami(ARG(c, 0), ARG(c, 1), (GLint)ARG(c, 2)); }
+void IMP__glTexParameterf(CPU *c) { tex_procs(); tex_param(ARG(c, 0), ARG(c, 1), (int)ARGF(c, 2)); q_texparamf(ARG(c, 0), ARG(c, 1), ARGF(c, 2)); }
+void IMP__glEnable(CPU *c) { if (ARG(c, 0) == GL_TEXTURE_2D) unit_enabled[active_unit] = 1; p_glEnable(ARG(c, 0)); }
+void IMP__glDisable(CPU *c) { if (ARG(c, 0) == GL_TEXTURE_2D) unit_enabled[active_unit] = 0; p_glDisable(ARG(c, 0)); }
+/* switches off, for one draw, units whose texture is incomplete; returns the ones it switched off */
+static int skip_incomplete(void) {
+    int off = 0;
+    for (int u = 0; u < 8; u++)
+        if (unit_enabled[u] && !tex_complete(unit_bound[u])) {
+            static int told;
+            if (told++ < 5) rt_log("[gl] texture %u on unit %d is incomplete: that unit is skipped, as OpenGL ES says", unit_bound[u], u);
+            q_active(GL_TEXTURE0 + (GLenum)u); p_glDisable(GL_TEXTURE_2D); off |= 1 << u;
+        }
+    if (off) q_active(GL_TEXTURE0 + (GLenum)active_unit);
+    return off;
+}
+static void restore_units(int off) {
+    if (!off) return;
+    for (int u = 0; u < 8; u++) if (off & (1 << u)) { q_active(GL_TEXTURE0 + (GLenum)u); p_glEnable(GL_TEXTURE_2D); }
+    q_active(GL_TEXTURE0 + (GLenum)active_unit);
+}
+void IMP__glDrawArrays(CPU *c) { tex_procs(); gl_before_draw(); int off = skip_incomplete(); q_drawarrays(ARG(c, 0), (GLint)ARG(c, 1), (GLsizei)ARG(c, 2)); restore_units(off); }
+void IMP__glDrawElements(CPU *c) {
+    tex_procs(); gl_before_draw(); int off = skip_incomplete();
+    q_drawelements(ARG(c, 0), (GLsizei)ARG(c, 1), ARG(c, 2), gl_eptr(ARG(c, 3)));
+    restore_units(off);
+}
+
+/* ------------------------------------------------------------------ GL errors in the run log
+ * Checked once a frame and after every texture upload, with the last GL call the game made, so a
+ * driver that refuses something a game relies on shows up by name (the first 40, each kind once). */
+const char *gl_last_call = "(none)";
+void gl_check_errors(const char *where) {
+    static unsigned (*ge)(void); static int told; static struct { unsigned e; const char *w; } seen[64]; static int ns;
+    if (!ge) ge = (unsigned (*)(void))platform_gl_proc("glGetError");
+    if (!ge) return;
+    for (int k = 0; k < 8; k++) {
+        unsigned e = ge();
+        if (!e) return;
+        const char *w = where ? where : gl_last_call;
+        int dup = 0; for (int i = 0; i < ns; i++) if (seen[i].e == e && seen[i].w == w) dup = 1;
+        if (dup || told >= 40) continue;
+        if (ns < 64) { seen[ns].e = e; seen[ns].w = w; ns++; }
+        told++;
+        rt_log("[gl] error 0x%x after %s", e, w);
+    }
+}
+void gl_log_driver(void) {
+    const char *(*gs)(GLenum) = (const char *(*)(GLenum))p_glGetString;
+    if (!gs) return;
+    GLint units = 0, size = 0;
+    p_glGetIntegerv(0x84E2, &units); p_glGetIntegerv(GL_MAX_TEXTURE_SIZE, &size);
+    rt_log("[gl] %s / %s / %s; %d texture units, textures up to %d", gs(GL_VENDOR), gs(GL_RENDERER), gs(GL_VERSION), units, size);
+}

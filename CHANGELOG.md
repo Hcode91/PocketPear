@@ -50,6 +50,11 @@ here before releasing it (see *Releases* in the README).
   low-level audio output (played through OpenAL), real threads with semaphores and timed waits,
   dates, locales and number scanning, mutable dictionaries and data, and Thumb switch tables
   reached through linker branch islands.
+- Compile to Native: the run log now names the phone's GPU and driver, and any GL error the
+  driver reports with the call that caused it. On a phone, Battlefield draws some textures black
+  and leaves out a menu label, which doesn't happen on desktop; this is to find out why.
+- Compile to Native: a texture unit whose texture is incomplete is now switched off for the draw,
+  as OpenGL ES says, instead of leaving it to the driver (some phone drivers draw black).
 - Compile to Native: classes a game uses that the native player doesn't have yet are now empty
   stand-ins instead of nil, so the run log names every missing method.
 

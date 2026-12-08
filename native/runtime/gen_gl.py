@@ -2,9 +2,7 @@
 Types: i = int/enum, f = float, p = pointer into guest memory. Functions in SPECIAL are written by hand
 in gl.c."""
 FUNCS = '''
-v glActiveTexture i
 v glAlphaFunc i f
-v glBindTexture i i
 v glBlendEquationOES i
 v glBlendFunc i i
 v glClearColor f f f f
@@ -15,15 +13,10 @@ v glColor4f f f f f
 v glColorMask i i i i
 v glColorPointer i i i a
 v glCullFace i
-v glDeleteTextures i p
 v glDepthFunc i
 v glDepthMask i
 v glDepthRangef f f
-v glDisable i
 v glDisableClientState i
-v glDrawArrays i i i
-v glDrawElements i i i e
-v glEnable i
 v glEnableClientState i
 v glFogf i f
 v glFogfv i p
@@ -58,9 +51,7 @@ v glTexEnvf i i f
 v glTexEnvfv i i p
 v glTexEnvi i i i
 v glTexImage2D i i i i i i i i p
-v glTexParameterf i i f
 v glTexParameterfv i i p
-v glTexParameteri i i i
 v glTexSubImage2D i i i i i i i i p
 v glTranslatef f f f
 v glVertexPointer i i i a
@@ -105,7 +96,7 @@ def main():
         tex = name in ('glTexImage2D',)
         if tex:
             body = 'gl_tex_image(c);'
-        out.append(f'void IMP__{name}(CPU *c) {{ {hook}{body} }}')
+        out.append(f'void IMP__{name}(CPU *c) {{ gl_last_call = "{name}"; {hook}{body} }}')
         table.append(name)
     out.append('void gl_tex_image(CPU *c);')
     out.append('void gl_before_draw(void);')
@@ -114,11 +105,13 @@ def main():
         out.append(f'  p_{n} = platform_gl_proc("{n}");')
     out.append('}')
     out.append('void gl_call_tex_image(uint32_t t, uint32_t l, uint32_t f, uint32_t w, uint32_t h, uint32_t b, '
-               'uint32_t ff, uint32_t ty, const void *px) { p_glTexImage2D(t, l, f, w, h, b, ff, ty, (void *)px); }')
+               'uint32_t ff, uint32_t ty, const void *px) { gl_note_level(t, l, w, h); p_glTexImage2D(t, l, f, w, h, b, ff, ty, (void *)px); '
+               'gl_check_errors("glTexImage2D"); }')
     # forward declare the before-draw hook before use
     src = '\n'.join(out)
     src = src.replace('#include "rt.h"\n', '#include "rt.h"\nvoid gl_before_draw(void);\nvoid gl_tex_image(CPU *c);\n'
-                      'void *gl_aptr(uint32_t v);\nvoid *gl_eptr(uint32_t v);\n', 1)
+                      'void *gl_aptr(uint32_t v);\nvoid *gl_eptr(uint32_t v);\nvoid gl_note_level(uint32_t, uint32_t, uint32_t, uint32_t);\n'
+                      'extern const char *gl_last_call;\nvoid gl_check_errors(const char *where);\n', 1)
     open('gl_gen.c', 'w').write(src + '\n')
 
 
