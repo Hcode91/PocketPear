@@ -120,6 +120,7 @@ class Movies:
         self.sink = None              # host player: sink(event, player_id, path, repeat); see android
         self.posts = []               # (player, notification symbol, reason or None)
         self.inbox = []               # events from the host player's thread
+        self.kvo = []                 # (when, AVPlayerItem) whose status change is to be announced
         self.dealloc_real = None
         self.calls = None
 
@@ -648,6 +649,9 @@ class Movies:
             ok = bool(path and os.path.exists(path))
             self.item_status[item] = 1 if ok else 2
             print(f'[movie] AVPlayerItem {guest}: ' + ('ready to play' if ok else 'not found on the host, so it fails'))
+            # on iOS 10 the real item never changes its status without mediaserverd, so the
+            # game's status observer is told, half a second on (once it is observing)
+            self.kvo.append((CLOCK.now() + 0.5, item))
             return 1 if ok else 2
         self.calls.run(g())
 
@@ -751,6 +755,14 @@ class Movies:
     def pending_job(self):
         """A notification to post on the main thread, as a guest-call generator, or None."""
         self.tick()
+        due = [k for k in self.kvo if k[0] <= CLOCK.now()]
+        if due:
+            self.kvo = [k for k in self.kvo if k[0] > CLOCK.now()]
+
+            def announce():
+                for _, item in due:
+                    yield from self.announce_status(item)
+            return announce()
         if not self.posts:
             return None
         # everything queued goes out in one go, as one player event's notifications did on the
@@ -762,6 +774,17 @@ class Movies:
             for p, name, reason in posts:
                 yield from self.post_job(p, name, reason)
         return all_of()
+
+    # Tells an AVPlayerItem's KVO observers its status changed; they read the new value through
+    # -status, which answers ready to play.
+    def announce_status(self, item):
+        pool, _ = yield (self.fn['_objc_autoreleasePoolPush'], [])
+        str_cls = yield from self.cls('NSString')
+        key = yield from self.send(str_cls, 'stringWithUTF8String:', self.cstring('status'))
+        yield from self.send(item, 'willChangeValueForKey:', key)
+        yield from self.send(item, 'didChangeValueForKey:', key)
+        print('[movie] AVPlayerItem status change announced')
+        yield (self.fn['_objc_autoreleasePoolPop'], [pool])
 
     # Posts one notification on the guest's NSNotificationCenter, with the finish reason in its
     # userInfo when there is one (a generator for GuestCalls on the main thread).
@@ -797,6 +820,8 @@ class Movies:
     def next_due(self):
         if self.posts or self.inbox:
             return CLOCK.now()
+        if self.kvo:
+            return min(k[0] for k in self.kvo)
         if self.sink is not None and self.playing():
             return CLOCK.now() + 0.1          # look for the host player's events now and then
         if self.sink is None:

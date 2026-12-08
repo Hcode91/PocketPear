@@ -68,10 +68,12 @@ here before releasing it (see *Releases* in the README).
   stand-ins instead of nil, so the run log names every missing method.
 
 **Games**
-- Infinity Blade II gets past its black screen to its story and cutscenes (seen on the desktop
-  test player):
+- Infinity Blade II gets past its black screen to its story and cutscenes, on iOS 10.3.4 and
+  iOS 6 firmware (seen on the desktop test player):
   - Its movies (made with AVPlayer, which PocketPear didn't cover) play on the phone's player,
-    and the game is told when each ends. Before, it waited for ever on its first movie.
+    and the game is told when each ends. Before, it waited for ever on its first movie. On
+    iOS 10 the movie's status never changed at all, so the game is also told the movie is
+    ready to play.
   - A thread that runs without stopping for a system call is now set aside after 50 ms so the
     others get a turn, as iOS does. Its loader polled for file reads another thread makes and,
     given the whole 20 s at a time, took many minutes to load.
