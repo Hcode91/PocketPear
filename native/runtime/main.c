@@ -26,6 +26,7 @@ void rt_define_data_symbols(void) {
     extern void cf_setup(void); cf_setup();
     extern void net_setup(void); net_setup();
     extern void foundation2_setup(void); foundation2_setup();
+    extern void cxx_setup(void); cxx_setup();
     rt_define_data("__objc_empty_cache", objc_empty_word());
     rt_define_data("__objc_empty_vtable", objc_empty_word());
     libc_setup_stdio();

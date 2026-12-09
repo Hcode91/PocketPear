@@ -18,10 +18,15 @@ class Section:
 
 class MachO:
     def __init__(self, data):
-        if struct.unpack_from('<I', data, 0)[0] == 0xbebafeca:      # fat: take the last ARM slice
+        self.slice_offset = 0
+        if struct.unpack_from('<I', data, 0)[0] == 0xbebafeca:
+            # fat: the armv6 slice when there is one (the decoder covers armv6 code; an armv7 slice
+            # uses movw/movt and other v7 forms), else the last slice. The runtime loads the same one.
             n = struct.unpack_from('>I', data, 4)[0]
             arch = [struct.unpack_from('>5I', data, 8 + 20 * i) for i in range(n)]
-            off, size = arch[-1][2], arch[-1][3]
+            pick = next((x for x in arch if x[0] == 12 and x[1] == 6), arch[-1])
+            off, size = pick[2], pick[3]
+            self.slice_offset = off
             data = data[off:off + size]
         self.data = data
         assert struct.unpack_from('<I', data, 0)[0] == 0xfeedface, 'not a 32-bit Mach-O'

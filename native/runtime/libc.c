@@ -226,6 +226,7 @@ IMP(_perror) { rt_log("perror: %s", STR(ARG(c, 0))); }
 static void store_str(uint32_t dst, uint32_t n, const char *s) {
     if (n) { size_t l = strlen(s); if (l >= n) l = n - 1; memcpy(M + dst, s, l); M[dst + l] = 0; }
 }
+IMP(___sprintf_chk) { ArgCursor a = regs_from(c, 4); char *s = guest_format(STR(ARG(c, 3)), &a); strcpy((char *)PTR(ARG(c, 0)), s); RET(c, (uint32_t)strlen(s)); free(s); }
 IMP(_sprintf) { ArgCursor a = regs_from(c, 2); char *s = guest_format(STR(ARG(c, 1)), &a); strcpy((char *)PTR(ARG(c, 0)), s); RET(c, (uint32_t)strlen(s)); free(s); }
 IMP(_snprintf) { ArgCursor a = regs_from(c, 3); char *s = guest_format(STR(ARG(c, 2)), &a); store_str(ARG(c, 0), ARG(c, 1), s); RET(c, (uint32_t)strlen(s)); free(s); }
 IMP(_vsnprintf) { ArgCursor a = va_from(ARG(c, 3)); char *s = guest_format(STR(ARG(c, 2)), &a); store_str(ARG(c, 0), ARG(c, 1), s); RET(c, (uint32_t)strlen(s)); free(s); }
@@ -365,6 +366,14 @@ IMP(_utimes) { RET(c, 0); }
 IMP(_read) { long r = read((int)ARG(c, 0), PTR(ARG(c, 1)), ARG(c, 2)); if (r < 0) set_errno(errno); RET(c, (uint32_t)r); }
 IMP(_write) { long r = write((int)ARG(c, 0), PTR(ARG(c, 1)), ARG(c, 2)); if (r < 0) set_errno(errno); RET(c, (uint32_t)r); }
 IMP(_close) { RET(c, (uint32_t)close((int)ARG(c, 0))); }
+IMP(_open) {        /* Darwin's O_CREAT/O_TRUNC/O_EXCL/O_APPEND bits differ from Linux's */
+    char p[1024]; uint32_t f = ARG(c, 1);
+    int fl = (int)(f & 3) | (f & 0x200 ? O_CREAT : 0) | (f & 0x400 ? O_TRUNC : 0) | (f & 0x800 ? O_EXCL : 0) | (f & 8 ? O_APPEND : 0);
+    int r = open(host_path(STR(ARG(c, 0)), p, sizeof p), fl, (int)(ARG(c, 2) & 0777));
+    if (r < 0) set_errno(errno);
+    RET(c, (uint32_t)r);
+}
+IMP(_lseek) { long r = lseek((int)ARG(c, 0), (off_t)(int64_t)ARG64(c, 1), (int)ARG(c, 3)); if (r < 0) set_errno(errno); RET64(c, (uint64_t)r); }
 IMP(_mktemp) { RET(c, ARG(c, 0)); }
 
 /* directories: guest DIR* holds a Darwin struct dirent */
@@ -408,6 +417,7 @@ IMP(_getenv) { RET(c, 0); }
 IMP(_exit) { exit((int)ARG(c, 0)); }
 IMP(_abort) { rt_fatal(c, "the game called abort() from %08x", c->r[14]); }
 IMP(___cxa_atexit) { RET(c, 0); }
+IMP(_srand) { srand(ARG(c, 0)); }
 IMP(_rand) { RET(c, (uint32_t)(rand() & 0x7fffffff)); }
 
 /* qsort, calling the guest comparator */
@@ -693,6 +703,7 @@ IMP(_ldexp) { RETD(c, ldexp(ARGD(c, 0), (int)ARG(c, 2))); }
 IMP(_modf) { double ip, f = modf(ARGD(c, 0), &ip); memcpy(PTR(ARG(c, 2)), &ip, 8); RETD(c, f); }
 IMP(___fixunsdfdi) { double d = ARGD(c, 0); RET64(c, d <= 0 || d != d ? 0 : (uint64_t)d); }
 IMP(___floatundisf) { RETF(c, (float)ARG64(c, 0)); }
+IMP(___floatundidf) { RETD(c, (double)ARG64(c, 0)); }
 IMP(___umoddi3) { uint64_t b = ARG64(c, 2); RET64(c, b ? ARG64(c, 0) % b : 0); }
 
 /* stdio */

@@ -170,7 +170,7 @@ typedef struct { const char *seg, *name; uint32_t addr, size; } ImageSection;
 typedef struct { uint32_t addr, value; int add; } OwnBinding;
 
 /* what a compiled game hands the runtime (ppn_game) */
-#define PPN_ABI 2
+#define PPN_ABI 3
 typedef struct {
     unsigned abi;
     const FuncEntry *functions; unsigned function_count; const char *const *function_names;
@@ -181,4 +181,5 @@ typedef struct {
     uint32_t main;
     GuestFn *imp; const char *const *imp_names; unsigned imp_count;
     const OwnBinding *own; unsigned own_count;
+    uint32_t slice_offset;      /* where the compiled slice starts in a fat executable */
 } GameTables;

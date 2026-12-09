@@ -311,12 +311,7 @@ void load_image(const char *exe) {
     uint8_t *file = malloc(st.st_size);
     if (read(fd, file, st.st_size) != st.st_size) rt_fatal(NULL, "cannot read %s", exe);
     close(fd);
-    uint32_t base = 0;
-    if (*(uint32_t *)file == 0xbebafecau) {          /* fat: the last slice, as the recompiler did */
-        uint32_t n = __builtin_bswap32(((uint32_t *)file)[1]);
-        uint32_t *a = (uint32_t *)(file + 8 + 20 * (n - 1));
-        base = __builtin_bswap32(a[2]);
-    }
+    uint32_t base = G->slice_offset;     /* the slice the recompiler compiled (0 when thin) */
     for (unsigned i = 0; i < G->segment_count; i++) {
         const ImageSegment *s = &G->segments[i];
         memcpy(M + s->vmaddr, file + base + s->fileoff, s->filesize);

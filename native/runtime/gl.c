@@ -247,6 +247,7 @@ GLP(void, glTexEnvf, (GLenum, GLenum, GLfloat)) GLP(void, glTexParameteri, (GLen
 void IMP__glAlphaFuncx(CPU *c) { get_glAlphaFunc()(ARG(c, 0), X(ARG(c, 1))); }
 void IMP__glClearColorx(CPU *c) { get_glClearColor()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
 void IMP__glClearDepthx(CPU *c) { get_glClearDepthf()(X(ARG(c, 0))); }
+void IMP__glColor4ub(CPU *c) { get_glColor4f()((ARG(c, 0) & 0xff) / 255.f, (ARG(c, 1) & 0xff) / 255.f, (ARG(c, 2) & 0xff) / 255.f, (ARG(c, 3) & 0xff) / 255.f); }
 void IMP__glColor4x(CPU *c) { get_glColor4f()(X(ARG(c, 0)), X(ARG(c, 1)), X(ARG(c, 2)), X(ARG(c, 3))); }
 void IMP__glDepthRangex(CPU *c) { get_glDepthRangef()(X(ARG(c, 0)), X(ARG(c, 1))); }
 /* enum-valued parameters (fog mode, texture modes and filters) are passed unscaled */

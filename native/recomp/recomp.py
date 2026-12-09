@@ -843,6 +843,7 @@ const GameTables ppn_game = {{
   {main:#x}u,
   ppn_imp, imp_names, sizeof imp_names / sizeof *imp_names,
   own, sizeof own / sizeof *own - 1,
+  {self.m.slice_offset:#x}u,
 }};
 """)
         return files

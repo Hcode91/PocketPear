@@ -107,6 +107,8 @@ void al_pause(int paused) {
     void (*f)(void *) = (void (*)(void *))dlsym(al, paused ? "alcDevicePauseSOFT" : "alcDeviceResumeSOFT");
     if (f) f(open_device);
 }
+IMP(_alcProcessContext) { (void)c; }
+IMP(_alcSuspendContext) { (void)c; }
 IMP(_alcCloseDevice) { if (unwrap(ARG(c, 0)) == open_device) open_device = NULL; RET(c, get_alcCloseDevice() ? get_alcCloseDevice()(unwrap(ARG(c, 0))) : 1); }
 IMP(_alcCreateContext) { RET(c, get_alcCreateContext() ? wrap(get_alcCreateContext()(unwrap(ARG(c, 0)), NULL)) : 0x1fe); }
 IMP(_alcDestroyContext) { if (get_alcDestroyContext()) get_alcDestroyContext()(unwrap(ARG(c, 0))); }

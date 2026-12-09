@@ -3,6 +3,15 @@
 Each release's section becomes its notes on the releases page. Add the next version's section
 here before releasing it (see *Releases* in the README).
 
+## Unreleased
+
+**Compile to Native**
+- Games built for both older and newer iPhones (such as Prince of Persia Retro) are compiled from
+  their older-iPhone code, which the compiler understands; they used to stop at once with
+  "untranslated instruction". Games already compiled are compiled again on their next run.
+- The native player now has the C++ library pieces older games call (text strings, sorted maps,
+  lists, number formatting), and a few more system functions.
+
 ## 0.5.0-alpha
 
 **Compile to Native** (experimental)

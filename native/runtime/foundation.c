@@ -392,6 +392,34 @@ NM(rl_current) { static uint32_t rl; if (!rl) rl = objc_alloc(objc_class("NSRunL
 NM(rl_run_mode) {   /* runMode:beforeDate: one pass of the loop */
     run_loop_once(c, 0.02); c->r[0] = 1;
 }
+IMP(_CFRunLoopRunInMode) {      /* (mode, double seconds, returnAfterSourceHandled): one pass */
+    double s = ARGD(c, 1);
+    run_loop_once(c, s < 0 ? 0 : s > 0.02 ? 0.02 : s);
+    RET(c, 3);          /* kCFRunLoopRunTimedOut */
+}
+IMP(_CACurrentMediaTime) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); RETD(c, ts.tv_sec + ts.tv_nsec / 1e9); }
+
+/* @synchronized: a recursive lock per object */
+typedef struct { uint32_t obj; pthread_mutex_t m; } SyncLock;
+static SyncLock sync_locks[256];
+static pthread_mutex_t sync_table = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t *sync_lock_for(uint32_t obj) {
+    pthread_mutex_lock(&sync_table);
+    SyncLock *free_slot = NULL, *l = NULL;
+    for (int i = 0; i < 256 && !l; i++) {
+        if (sync_locks[i].obj == obj) l = &sync_locks[i];
+        else if (!sync_locks[i].obj && !free_slot) free_slot = &sync_locks[i];
+    }
+    if (!l && free_slot) {
+        l = free_slot; l->obj = obj;
+        pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&l->m, &a);
+    }
+    pthread_mutex_unlock(&sync_table);
+    return l ? &l->m : NULL;
+}
+IMP(_objc_sync_enter) { pthread_mutex_t *m = ARG(c, 0) ? sync_lock_for(ARG(c, 0)) : NULL; if (m) pthread_mutex_lock(m); RET(c, 0); }
+IMP(_objc_sync_exit) { pthread_mutex_t *m = ARG(c, 0) ? sync_lock_for(ARG(c, 0)) : NULL; if (m) pthread_mutex_unlock(m); RET(c, 0); }
 
 /* ------------------------------------------------------------------ bundles, files, URLs */
 uint32_t url_with(const char *path) {
